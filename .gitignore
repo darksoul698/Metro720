@@ -1,0 +1,7 @@
+build/
+__pycache__/
+*.pyc
+*.log
+# the debugging plugin's secret token: never commit these
+tools/debuglink.json
+debug.txt

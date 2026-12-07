@@ -1,0 +1,219 @@
+diff --git a/Makefile b/Makefile
+index 515d3e8..402aed6 100644
+--- a/Makefile
++++ b/Makefile
+@@ -254,6 +254,29 @@ $(BUILD)/exfat.elf: $(EXFAT_MODULE_OBJECTS) $(BUILD)/libxsdk_plugin.a src/xsdk_p
+ $(BUILD)/exfat.xex: $(BUILD)/exfat.elf tools/elf2xex.py
+ 	$(PYTHON) tools/elf2xex.py --dll $(EXFAT_MODULE_BASE) $< $@
+ 
++# Bluetooth over USB for the dashboard: a plugin like the exFAT module, below it (plugins/bluetooth). Not in all: it is
++# built when asked, `make build/bluetooth.xex`.
++BLUETOOTH_MODULE_BASE := 0x91440000
++BLUETOOTH_MODULE_END := 0x91580000
++BLUETOOTH_MODULE_OBJECTS := $(BUILD)/plugin/bluetooth_module.o
++
++$(BUILD)/plugin/bluetooth_module.o: plugins/bluetooth/bluetooth_module.c
++	@mkdir -p $(@D)
++	$(CC) $(PLUGIN_CFLAGS) -c $< -o $@
++
++$(BUILD)/bluetooth.elf: $(BLUETOOTH_MODULE_OBJECTS) $(BUILD)/libxsdk_plugin.a src/xsdk_plugin.ld
++	$(CC) -static -nostdlib -T src/xsdk_plugin.ld -Wl,--defsym=xsdk_plugin_base=$(BLUETOOTH_MODULE_BASE) \
++		-Wl,-Map,$(BUILD)/bluetooth.map -o $@ $(BLUETOOTH_MODULE_OBJECTS) $(BUILD)/libxsdk_plugin.a -lc -lgcc
++	$(OBJDUMP) -d $@ | $(PYTHON) tools/check_plugin.py
++	@end=$$($(SIZE) -A -d $@ | awk '$$1 ~ /^\./ && NF == 3 && $$2 + $$3 > end { end = $$2 + $$3 } END { print end }'); \
++	if [ "$$end" -ge $$(($(BLUETOOTH_MODULE_END))) ]; then \
++		printf 'bluetooth.elf ends at 0x%X, at or past %s\n' "$$end" $(BLUETOOTH_MODULE_END) >&2; rm -f $@; exit 1; fi; \
++	printf 'bluetooth.elf: image %s to 0x%X, below %s\n' $(BLUETOOTH_MODULE_BASE) "$$end" $(BLUETOOTH_MODULE_END)
++
++$(BUILD)/bluetooth.xex: $(BUILD)/bluetooth.elf tools/elf2xex.py
++	$(PYTHON) tools/elf2xex.py --dll $(BLUETOOTH_MODULE_BASE) $< $@
++
++
+ # Milestone 77 step 4: the kernel patch that loads the module at boot, an xeBuild add-on for its 17559/bin
+ # (tools/exfat_patch.py). It checks every patched word against the 17559 kernel image, so it needs one and stays out
+ # of all: `make exfat_patch KERNEL_IMAGE=<path>`.
+diff --git a/imports/imports.txt b/imports/imports.txt
+index a16230b..164ef28 100644
+--- a/imports/imports.txt
++++ b/imports/imports.txt
+@@ -169,6 +169,7 @@ xam.xex       0x25C  XamContentCreateEnumerator
+ xam.xex       0x25D  XamContentCreateDeviceEnumerator
+ xam.xex       0x25E  XamContentGetDeviceData
+ xam.xex       0x25F  XamContentGetDeviceName
++xam.xex       0x263  XamContentLaunchImage
+ xam.xex       0x265  XamContentGetDeviceState
+ xam.xex       0x267  XamContentFlush
+ xam.xex       0x28A  XamNotifyCreateListener
+@@ -180,3 +181,17 @@ xam.xex       0x2EC  XamIsUIActive
+ xam.xex       0x3CD  XGetLanguage
+ xam.xex       0x43F  GetTimeZoneInformation
+ xam.xex       0x5D7  XamGetLocaleEx
++
++# Bluetooth over USB (plugins/bluetooth): the kernel's DPCs and Usbd, ordinals as xcn:xbox360/usbd.h has them.
++xboxkrnl.exe  0x06F  KeInitializeDpc
++xboxkrnl.exe  0x07B  KeInsertQueueDpc
++xboxkrnl.exe  0x2E4  UsbdAddDeviceComplete
++xboxkrnl.exe  0x2E5  UsbdCancelAsyncTransfer
++xboxkrnl.exe  0x2EA  UsbdOpenDefaultEndpoint
++xboxkrnl.exe  0x2EB  UsbdOpenEndpoint
++xboxkrnl.exe  0x2EC  UsbdQueueAsyncTransfer
++xboxkrnl.exe  0x2ED  UsbdQueueCloseDefaultEndpoint
++xboxkrnl.exe  0x2EE  UsbdQueueCloseEndpoint
++xboxkrnl.exe  0x2EF  UsbdRemoveDeviceComplete
++xboxkrnl.exe  0x2F7  UsbdGetDeviceDescriptor
++xboxkrnl.exe  0x2F6  UsbdResetDevice
+diff --git a/include/xsdk/kernel.h b/include/xsdk/kernel.h
+index 4a1e26e..8024d3b 100644
+--- a/include/xsdk/kernel.h
++++ b/include/xsdk/kernel.h
+@@ -836,6 +836,8 @@ uint32_t XamContentCreateDeviceEnumerator(
+ 	uint32_t content_type, uint32_t flags, uint32_t items, uint32_t *buffer_bytes, HANDLE *enumerator);
+ uint32_t XamContentCreateEnumerator(uint32_t user_index, uint32_t device_id, uint32_t content_type, uint32_t flags,
+ 	uint32_t items, uint32_t *buffer_bytes, HANDLE *enumerator);
++// Launches xex_name from the package data names; ends the title (argument list from xenia-edge, untested on the console).
++uint32_t XamContentLaunchImage(uint32_t user_index, const XCONTENT_DATA *data, const char *xex_name);
+ uint32_t XamContentCreateEx(uint32_t user_index, const char *root, const XCONTENT_DATA *data, uint32_t flags,
+ 	uint32_t *disposition, uint32_t *license_mask, uint32_t cache_bytes, uint64_t content_bytes,
+ 	XAM_OVERLAPPED *overlapped);
+diff --git a/src/exfat.c b/src/exfat.c
+index 6c285ff..d96923a 100644
+--- a/src/exfat.c
++++ b/src/exfat.c
+@@ -20,6 +20,7 @@ enum {
+ 	MBR_PARTITION_TABLE = 446,
+ 	MBR_PARTITION_ENTRY_BYTES = 16,
+ 	MBR_TYPE_EXFAT = 0x07,
++	MBR_TYPE_GPT_PROTECTIVE = 0xEE,
+ 	// A timestamp's UtcOffset byte saying "valid, UTC".
+ 	UTC_OFFSET_ZERO = 0x80,
+ };
+@@ -1115,6 +1116,47 @@ static bool sector_bytes_valid(uint32_t bytes)
+ 	return bytes >= 512 && bytes <= EXFAT_SECTOR_BYTES_MAX && (bytes & (bytes - 1)) == 0;
+ }
+ 
++// A GUID partition table, as Windows writes it on a drive it initialized as GPT: the header at sector 1, then the entries
++// it points to. The first Microsoft basic data partition whose first sector is an exFAT boot sector is the volume.
++static const uint8_t GPT_BASIC_DATA[16] = { 0xA2, 0xA0, 0xD0, 0xEB, 0xE5, 0xB9, 0x33, 0x44, 0x87, 0xC0, 0x68, 0xB6, 0xB7, 0x26, 0x99, 0xC7 };
++
++static ExfatStatus locate_in_gpt(ExfatDevice *device)
++{
++	uint8_t sector[EXFAT_SECTOR_BYTES_MAX];
++	if (device->read(device->context, 1, 1, sector))
++		return EXFAT_IO;
++	if (memcmp(sector, "EFI PART", 8) != 0)
++		return EXFAT_NOT_EXFAT;
++	const uint64_t table = (uint64_t)exfat_le32(sector + 72) | (uint64_t)exfat_le32(sector + 76) << 32;
++	const uint32_t count = exfat_le32(sector + 80);
++	const uint32_t entry_bytes = exfat_le32(sector + 84);
++	if (entry_bytes < 128 || entry_bytes > device->sector_bytes || (entry_bytes & (entry_bytes - 1)) || count > 4096 ||
++		table < 2 || table >= device->sectors)
++		return EXFAT_CORRUPT;
++	const uint32_t per_sector = device->sector_bytes / entry_bytes;
++	const uint64_t whole = device->sectors;
++	for (uint32_t i = 0; i < count; i++) {
++		if (i % per_sector == 0 && device->read(device->context, table + i / per_sector, 1, sector))
++			return EXFAT_IO;
++		const uint8_t *const entry = sector + (i % per_sector) * entry_bytes;
++		if (memcmp(entry, GPT_BASIC_DATA, 16) != 0)
++			continue;
++		const uint64_t first = (uint64_t)exfat_le32(entry + 32) | (uint64_t)exfat_le32(entry + 36) << 32;
++		const uint64_t last = (uint64_t)exfat_le32(entry + 40) | (uint64_t)exfat_le32(entry + 44) << 32;
++		if (!first || last < first || last >= whole)
++			continue;
++		uint8_t boot[EXFAT_SECTOR_BYTES_MAX];
++		if (device->read(device->context, first, 1, boot))
++			return EXFAT_IO;
++		if (memcmp(boot + EXFAT_BOOT_NAME, "EXFAT   ", 8) != 0)
++			continue;
++		device->first_sector = first;
++		device->sectors = last - first + 1;
++		return EXFAT_OK;
++	}
++	return EXFAT_NOT_EXFAT;
++}
++
+ ExfatStatus xsdk_exfat_locate(ExfatDevice *device)
+ {
+ 	uint8_t sector[EXFAT_SECTOR_BYTES_MAX];
+@@ -1127,8 +1169,11 @@ ExfatStatus xsdk_exfat_locate(ExfatDevice *device)
+ 		return EXFAT_OK;
+ 	if (sector[EXFAT_BOOT_SIGNATURE] != 0x55 || sector[EXFAT_BOOT_SIGNATURE + 1] != 0xAA)
+ 		return EXFAT_NOT_EXFAT;
++	bool protective = false;
+ 	for (unsigned i = 0; i < 4; i++) {
+ 		const uint8_t *const entry = sector + MBR_PARTITION_TABLE + MBR_PARTITION_ENTRY_BYTES * i;
++		if (entry[4] == MBR_TYPE_GPT_PROTECTIVE)
++			protective = true;
+ 		if (entry[4] != MBR_TYPE_EXFAT)
+ 			continue;
+ 		const uint32_t start = exfat_le32(entry + 8);
+@@ -1139,7 +1184,7 @@ ExfatStatus xsdk_exfat_locate(ExfatDevice *device)
+ 		device->sectors = count;
+ 		return EXFAT_OK;
+ 	}
+-	return EXFAT_NOT_EXFAT;
++	return protective ? locate_in_gpt(device) : EXFAT_NOT_EXFAT;
+ }
+ 
+ // Reads the boot sector's fields and checks them against each other and the device.
+diff --git a/tools/toolchain/gcc-xsdk.patch b/tools/toolchain/gcc-xsdk.patch
+index 0ae5a9f..2cc5c5a 100644
+--- a/tools/toolchain/gcc-xsdk.patch
++++ b/tools/toolchain/gcc-xsdk.patch
+@@ -1270,3 +1270,56 @@
+        freebsd*|netbsd*|dragonfly*|rtems*)
+          ac_has_clock_monotonic=yes
+          ac_has_clock_realtime=yes
++--- a/gcc/config/rs6000/rs6000.md
+++++ b/gcc/config/rs6000/rs6000.md
++@@ -990,7 +990,7 @@
++ 	(compare:CC (zero_extend:EXTSI (match_operand:SI 1 "gpc_reg_operand" "r,r"))
++ 		    (const_int 0)))
++    (clobber (match_scratch:EXTSI 0 "=r,r"))]
++-  ""
+++  "<MODE>mode == Pmode"
++   "@
++    rldicl. %0,%1,0,32
++    #"
++@@ -1011,7 +1011,7 @@
++ 		    (const_int 0)))
++    (set (match_operand:EXTSI 0 "gpc_reg_operand" "=r,r")
++ 	(zero_extend:EXTSI (match_dup 1)))]
++-  ""
+++  "<MODE>mode == Pmode"
++   "@
++    rldicl. %0,%1,0,32
++    #"
++@@ -8037,12 +8037,13 @@
++   DONE;
++ })
++ 
+++;; Not for a DImode value in 32-bit mode: "mr." sets CR0 from the low 32 bits.
++ (define_insn "*mov<mode>_internal2"
++   [(set (match_operand:CC 2 "cc_reg_operand" "=y,x,?y")
++ 	(compare:CC (match_operand:WORD 1 "gpc_reg_operand" "0,r,r")
++ 		    (const_int 0)))
++    (set (match_operand:WORD 0 "gpc_reg_operand" "=r,r,r") (match_dup 1))]
++-  ""
+++  "word_mode == Pmode"
++   "@
++    cmp<wd>i %2,%0,0
++    mr. %0,%1
++@@ -8057,7 +8058,7 @@
++ 		    (const_int 0)))
++    (set (match_operand:WORD 0 "int_reg_operand")
++ 	(match_dup 1))]
++-  "!cc_reg_not_cr0_operand (operands[2], CCmode)"
+++  "word_mode == Pmode && !cc_reg_not_cr0_operand (operands[2], CCmode)"
++   [(parallel [(set (match_operand:CC 2 "cc_reg_operand" "=x")
++ 		   (compare:CC (match_operand:WORD 1 "int_reg_operand" "r")
++ 		   (const_int 0)))
++@@ -8072,7 +8073,7 @@
++    (set (match_operand:CC 2 "cc_reg_operand")
++ 	(compare:CC (match_dup 1)
++ 		    (const_int 0)))]
++-  "!cc_reg_not_cr0_operand (operands[2], CCmode)"
+++  "word_mode == Pmode && !cc_reg_not_cr0_operand (operands[2], CCmode)"
++   [(parallel [(set (match_operand:CC 2 "cc_reg_operand" "=x")
++ 		   (compare:CC (match_operand:GPR 1 "int_reg_operand" "r")
++ 		   (const_int 0)))

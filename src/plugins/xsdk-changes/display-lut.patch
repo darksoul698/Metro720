@@ -1,0 +1,76 @@
+diff --git a/src/display.c b/src/display.c
+index 2c81e3f..cedf5a3 100644
+--- a/src/display.c
++++ b/src/display.c
+@@ -92,6 +92,8 @@ static const uint32_t scaler_registers[SCALER_REGISTERS] = { AVIVO_D1SCL_SCALER_
+ 	UNKNOWN_1972 };
+ 
+ static bool is_open;
++// Set once the title has shown a surface of its own and the LUT has been filled for it.
++static bool lut_filled;
+ static uint32_t mode_height;
+ static Surface old_surface;
+ // Set while the title's front buffer is 1280x720 on the SDK's scaling rather than the kernel's.
+@@ -218,11 +220,9 @@ NTSTATUS xsdk_display_open(XsdkDisplayMode mode, uint32_t *width, uint32_t *heig
+ 		xsdk_log_write("display: no display controller");
+ 		return STATUS_NOT_SUPPORTED;
+ 	}
+-	const NTSTATUS status = fill_lut();
+-	if (!NT_SUCCESS(status)) {
+-		xsdk_log_write("display: the LUT autofill didn't finish: 0x%08X", (unsigned)status);
+-		return status;
+-	}
++	// The LUT is left as it is until a surface of the title's is on screen (show_done): between titles it can be blank, and
++	// filling it here showed whatever was by then in the memory of the surface before, a screen of noise.
++	lut_filled = false;
+ 	old_surface = (Surface){
+ 		.address = gpu_registers[D1GRPH_PRIMARY_SURFACE_ADDRESS],
+ 		.pitch = gpu_registers[D1GRPH_PITCH],
+@@ -286,6 +286,21 @@ static void wait_for_scaler(uint32_t height)
+ 		(unsigned)waited_us);
+ }
+ 
++// After the title's first surface is on screen: the LUT's linear ramp, without which the screen can stay black.
++static NTSTATUS show_done(NTSTATUS shown)
++{
++	if (lut_filled || !NT_SUCCESS(shown))
++		return shown;
++	// A frame for the display to have taken the surface and the scaler.
++	(void)xsdk_thread_sleep(20);
++	const NTSTATUS status = fill_lut();
++	if (!NT_SUCCESS(status))
++		xsdk_log_write("display: the LUT autofill didn't finish: 0x%08X", (unsigned)status);
++	else
++		lut_filled = true;
++	return status;
++}
++
+ // The display takes it at once (docs/HARDWARE.md, "The vblank callback, flips and giving the callback back").
+ void xsdk_display_flip(uint32_t address)
+ {
+@@ -302,7 +317,7 @@ NTSTATUS xsdk_display_show(uint32_t address, uint32_t pitch_pixels)
+ 	assert(is_open);
+ 	const Surface surface = { .address = address, .pitch = pitch_pixels, .x_end = pitch_pixels, .y_end = mode_height };
+ 	if (!scaling)
+-		return apply(&surface);
++		return show_done(apply(&surface));
+ 	DisplaySize size = { .pitch = pitch_pixels, .width = WIDTH_720P, .height = mode_height };
+ 	memcpy(size.scaler, new_scaler, sizeof size.scaler);
+ 	return xsdk_display_show_sized(address, &size);
+@@ -317,14 +332,14 @@ NTSTATUS xsdk_display_show_sized(uint32_t address, const DisplaySize *size)
+ 		write_scaler(size->scaler);
+ 	shown_size = *size;
+ 	if (scaler_applied)
+-		return apply(&surface);
++		return show_done(apply(&surface));
+ 	// Not at open, while XAM's 640x480 surface still shows: the scaler changes with the first 1280x720 surface.
+ 	write_scaler(size->scaler);
+ 	scaler_applied = true;
+ 	const NTSTATUS status = apply(&surface);
+ 	// So a vblank callback set next doesn't read the line counter on the old scale (docs/HARDWARE.md).
+ 	wait_for_scaler(size->height);
+-	return status;
++	return show_done(status);
+ }
+ 
+ void xsdk_display_flip_sized(uint32_t address, const DisplaySize *size)
