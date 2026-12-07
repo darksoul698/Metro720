@@ -5,6 +5,14 @@ toolchain (no Microsoft XDK).
 
 **Download:** the ready-to-copy files and install steps are in the [latest release](../../releases/latest).
 
+## Screenshots
+
+![Games tab](screenshots/games.png)
+
+![Apps tab](screenshots/apps.png)
+
+![Settings tab](screenshots/settings.png)
+
 ## Features
 
 - Games and apps library with cover art from XboxUnity (with a picker) or Xbox Live, or your own picture
