@@ -1,0 +1,33 @@
+{
+  "project": "Metro 720",
+  "version": "0.1.0",
+  "resolution": "1280x720",
+  "channel": "stable",
+  "notes_pt": "Base inicial da Metro 720 modular sem player de video e com suporte OTA.",
+  "packages": [
+    {
+      "id": "metro720_core",
+      "target": "default.xex",
+      "requires_swap": true,
+      "size": 0,
+      "sha256": "PREENCHIDO_PELO_GITHUB_ACTIONS",
+      "url": "https://github.com/SEU_USUARIO/Metro720/releases/download/v0.1.0/default.xex"
+    },
+    {
+      "id": "bt_plugin",
+      "target": "Plugins/bluetooth.xex",
+      "requires_swap": false,
+      "size": 0,
+      "sha256": "PREENCHIDO_PELO_GITHUB_ACTIONS",
+      "url": "https://github.com/SEU_USUARIO/Metro720/releases/download/v0.1.0/bluetooth.xex"
+    },
+    {
+      "id": "exfat_plugin",
+      "target": "Plugins/exfat.xex",
+      "requires_swap": false,
+      "size": 0,
+      "sha256": "PREENCHIDO_PELO_GITHUB_ACTIONS",
+      "url": "https://github.com/SEU_USUARIO/Metro720/releases/download/v0.1.0/exfat.xex"
+    }
+  ]
+}
