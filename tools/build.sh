@@ -5,6 +5,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(dirname "$HERE")
 XSDK=${XSDK:-/workspaces/xsdk}
 TOOLCHAIN=${TOOLCHAIN:-/workspaces/xsdk-gcc}
+TOOLCHAIN=${TOOLCHAIN%/bin/powerpc-xsdk-elf-}
 WORK=${WORK:-/workspaces/metro720-build}
 mkdir -p "$WORK/zlib" "$ROOT/build"
 
@@ -25,4 +26,6 @@ cmake -S . -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE="$XSDK/cmake/xsdk.cmake" -DX
         -DCMAKE_BUILD_TYPE=RelWithDebInfo > cmake.log 2>&1 || { cat cmake.log; exit 1; }
 cmake --build build 2>&1 | { grep -v rldic || true; } | tail -25
 cp build/dash.xex "$ROOT/build/Metrodash.xex"
-ls -lh "$ROOT/build/Metrodash.xex"
+cp build/updater.xex "$ROOT/build/updater.xex"
+cp -r "$ROOT"/assets/fonts "$ROOT"/assets/sounds "$ROOT"/assets/names.txt "$ROOT/build/"
+ls -lh "$ROOT/build/"*.xex

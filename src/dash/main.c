@@ -3164,7 +3164,7 @@ static Theme theme = { 0xFF181D26, 0xFF232B37, 0xFF232C39, 0xFFF2F4F7, 0xFFA9B2B
 #define COLOR_BAR (theme.bar)
 #define COLOR_ROW_BG (theme.row_bg)
 
-static const char *const tab_names[TABS] = { "games", "apps", "settings" };
+static const char *const tab_names[TABS] = { "Games", "Apps", "Settings" };
 
 // The accent colour: the selected tile's border, the settings' bar and the icons when on. Chosen in the settings and kept
 // in game:\accent.txt; the first choice, Xbox green, is the default.
@@ -4623,6 +4623,7 @@ static void draw_header(uint32_t from, uint32_t to, float e)
 	draw_titles(tab_names, TABS, from, to, e);
 }
 // The clock at the top right, above the titles. The network link is looked at with it, for the footer's icon.
+static void ct_circle(int32_t cx, int32_t cy, int32_t r, uint32_t color);
 static void draw_status(void)
 {
 	static char clock_text[16] = "";
@@ -4643,7 +4644,13 @@ static void draw_status(void)
 	net_linked = link_bits & XSDK_NET_LINK_ACTIVE;
 	net_wireless = link_bits & NET_LINK_WIRELESS;
 	// On the line of the section titles, and on the same right margin as the button hints below.
-	txt((int32_t)screen_w - MARGIN_X - text_width(FONT_SMALL, clock_text), 54, 1, COLOR_TEXT, clock_text);
+	const int32_t clock_x = (int32_t)screen_w - MARGIN_X - text_width(FONT_SMALL, clock_text);
+	txt(clock_x, 54, 1, COLOR_TEXT, clock_text);
+	const char *const brand = "METRO 720";
+	const int32_t brand_w = text_width(FONT_SMALL, brand);
+	const int32_t brand_x = clock_x - brand_w - 28;
+	ct_circle(brand_x - 14, 65, 5, net_linked ? accent_color : COLOR_MUTED);
+	txt(brand_x, 54, 1, accent_color, brand);
 }
 
 // What a tab shows, drawn with g_alpha and g_dx as the caller set them: the games or apps tiles, or the settings.
@@ -8797,6 +8804,7 @@ static void guard_agree(void)
 }
 
 #include "apps_ui.h"
+#include "ota.h"
 #include "video_ui.h"
 #include "media_ui.h"
 
@@ -9514,6 +9522,16 @@ settings_sub_step();
 
 		// Y opens the details of the selected game or app; B or Y closes them.
 		const bool y_now = pad->buttons & INPUT_GAMEPAD_Y;
+		static bool ota_y_prev;
+		static uint32_t ota_msg_frames;
+		const bool ota_combo = y_now && (pad->buttons & INPUT_GAMEPAD_BACK) != 0;
+		if (ota_combo && !ota_y_prev) {
+			(void)ota_download_and_apply();
+			ota_msg_frames = 300;
+		}
+		ota_y_prev = ota_combo;
+		if (ota_msg_frames > 0 && --ota_msg_frames == 0)
+			ota_status_msg[0] = '\0';
 		const bool b_now = pad->buttons & INPUT_GAMEPAD_B;
 		const bool b_edge = b_now && !b_was;
 		const bool details_were_open = details;

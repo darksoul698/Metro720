@@ -9,6 +9,11 @@ set_source_files_properties(stub_data.c PROPERTIES
         COMPILE_DEFINITIONS "STUB_XEX_PATH=\"${CMAKE_CURRENT_BINARY_DIR}/stub.xex\""
         OBJECT_DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/stub")
 
+add_executable(updater updater.c logging.c)
+set_target_properties(updater PROPERTIES C_STANDARD 17 C_EXTENSIONS ON)
+target_compile_options(updater PRIVATE -Os -mno-altivec -fno-tree-vectorize -Wall -Wextra -Werror)
+xsdk_add_xex(updater NAME "Metro720Updater")
+
 add_executable(dash main.c ftp.c sfx.c font.c icons_data.c stb_impl.c iso2god.c zipiso.c fsx.c torrent.c tweb.c fileops.c qr.c
         zlib/adler32.c zlib/crc32.c zlib/inflate.c zlib/inftrees.c zlib/inffast.c zlib/zutil.c
         video_stub.c stub_data.c logging.c)
@@ -16,7 +21,7 @@ add_dependencies(dash stub)
 set_target_properties(dash PROPERTIES C_STANDARD 17 C_EXTENSIONS ON)
 target_compile_options(dash PRIVATE -Wall -Wextra -Werror -Wno-unused-const-variable)
 
-foreach(program dash stub)
+foreach(program dash stub updater)
         target_link_options(${program} PRIVATE
                 -Wl,--wrap=xsdk_log_open,--wrap=xsdk_log_write,--wrap=xsdk_log_write_bytes,--wrap=xsdk_log_close)
 endforeach()
@@ -25,4 +30,4 @@ set_source_files_properties(stb_impl.c PROPERTIES COMPILE_OPTIONS "-Wno-error;-w
 set_source_files_properties(zlib/adler32.c zlib/crc32.c zlib/inflate.c zlib/inftrees.c zlib/inffast.c zlib/zutil.c
         PROPERTIES COMPILE_OPTIONS "-Wno-error;-w")
 xsdk_add_shaders(dash quad.vert quad.frag font.vert font.frag)
-xsdk_add_xex(dash NAME "Metrodash")
+xsdk_add_xex(dash NAME "Metro720")
