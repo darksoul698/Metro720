@@ -2,8 +2,8 @@
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-export XSDK="${XSDK:-/root/xsdk}"
-export TOOLCHAIN="${TOOLCHAIN:-/root/xsdk-gcc}"
+export XSDK="${XSDK:-/workspaces/xsdk}"
+export TOOLCHAIN="${TOOLCHAIN:-/workspaces/xsdk-gcc}"
 export WORK="${WORK:-/tmp/metro720-build}"
 DIST_DIR="${REPO_DIR}/build/Metro720"
 
