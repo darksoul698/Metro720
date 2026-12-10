@@ -2764,13 +2764,14 @@ static void art_log(const char *format, ...)
 	close(fd);
 }
 
+static void series_find_aurora_bg(uint32_t title_id, char *out, size_t out_sz);
 static void *bg_thread(void *argument)
 {
 	(void)argument;
 	// The launch waits for this picture, so it is decoded on a core of its own.
 	(void)xsdk_thread_move(PLACE_PICTURES);
-	char path[64];
-	cover_path(bg_title, "bg", path, sizeof path);
+	char path[192];
+	series_find_aurora_bg(bg_title, path, sizeof path);
 	int state = BG_NONE;
 	const int fd = open(path, O_RDONLY);
 	if (fd < 0) {
@@ -3740,6 +3741,26 @@ static void compute_layout(int set)
 	layout_ok[set] = true;
 	if (n <= 0)
 		return;
+	if (set == 0) {
+		// Metro 720: fila de recentes Series 360 alinhada pela base acima dos 4 cards inferiores.
+		const int32_t bottom_y = 524;
+		const int32_t feat_w = 196, feat_h = 234;
+		const int32_t item_w = 158, item_h = 188;
+		const int32_t dock_gap = 16;
+		int32_t cx = area_x;
+		for (int i = 0; i < n && i < MAX_GAMES; i++) {
+			const int32_t w = (i == 0) ? feat_w : item_w;
+			const int32_t h = (i == 0) ? feat_h : item_h;
+			rects[i].x = cx;
+			rects[i].y = bottom_y - h;
+			rects[i].w = w;
+			rects[i].h = h;
+			cx += w + dock_gap;
+		}
+		layout_top[0] = top;
+		layout_height[0] = max_h;
+		return;
+	}
 	// The grid: cells with the shape of a cover (0.845 wide to tall) exactly across the space; for each number of rows, the
 	// fewest columns that hold every tile and still leave the grid short enough. The biggest cells win.
 	// The All games tile, two cells wide, is only in the games tab's list.
@@ -4521,6 +4542,12 @@ static void draw_settings(const float *row_grow)
 }
 // The background: still one dark colour, with two very soft, large blobs of colour drifting slowly over it, in the accent
 // colour and in a blue, so it moves a little without drawing the eye. Each blob is a glow around a single point.
+static int series_home_row;
+static void series_tick_hero(uint32_t focused_game, bool is_special);
+static void series_draw_hero_bg(void);
+static void series_draw_top_bar(uint32_t active_tab, bool lib_open);
+static void series_draw_bottom_cards(void);
+
 static void draw_background(void)
 {
 	// The stock dashboard preset has a gradient of its own, still, and no drifting colour.
@@ -4618,7 +4645,7 @@ static void draw_titles(const char *const *names, uint32_t count, uint32_t from,
 		clip_end();
 }
 
-static void draw_header(uint32_t from, uint32_t to, float e)
+__attribute__((unused)) static void draw_header(uint32_t from, uint32_t to, float e)
 {
 	draw_titles(tab_names, TABS, from, to, e);
 }
@@ -4658,6 +4685,12 @@ static void draw_status(void)
 static void draw_tab_content(uint32_t tab, uint32_t sel, int32_t scroll, const float *row_grow)
 {
 	if (tab == TAB_GAMES) {
+		if (game_list_count) {
+			const uint32_t fg = (series_home_row == 0) ? game_list[sel] : UINT32_MAX;
+			series_tick_hero(fg, fg == UINT32_MAX || IS_ALL_TILE(fg));
+			txt(MARGIN_X, 266, 1, 0xCCFFFFFFu, "Continuar jogando");
+		}
+		series_draw_bottom_cards();
 		// The selected tile is drawn last, so it's over its neighbours as it grows.
 		for (uint32_t pos = 0; pos < game_list_count; pos++) {
 			if (pos == sel)
@@ -8805,6 +8838,7 @@ static void guard_agree(void)
 
 #include "apps_ui.h"
 #include "ota.h"
+#include "series_ui.h"
 #include "video_ui.h"
 #include "media_ui.h"
 
@@ -9524,14 +9558,87 @@ settings_sub_step();
 		const bool y_now = pad->buttons & INPUT_GAMEPAD_Y;
 		static bool ota_y_prev;
 		static uint32_t ota_msg_frames;
-		const bool ota_combo = y_now && (pad->buttons & INPUT_GAMEPAD_BACK) != 0;
+		static bool back_was = false;
+		static bool back_combo_used = false;
+		static uint32_t back_tap_frames = 0;
+		const bool back_btn = (pad->buttons & INPUT_GAMEPAD_BACK) != 0;
+		const bool ota_combo = y_now && back_btn;
 		if (ota_combo && !ota_y_prev) {
+			back_combo_used = true;
 			(void)ota_download_and_apply();
 			ota_msg_frames = 300;
 		}
 		ota_y_prev = ota_combo;
+		if (back_btn) {
+			back_tap_frames++;
+			if ((pad->buttons & INPUT_GAMEPAD_START) != 0)
+				back_combo_used = true;
+		} else if (back_was) {
+			if (!back_combo_used && back_tap_frames < 28 && !in_app && !details && flyout < 0 && launch_fade < 0) {
+				series_drawer_open = !series_drawer_open;
+				sfx_play(series_drawer_open ? SFX_OPEN : SFX_BACK);
+			}
+			back_tap_frames = 0;
+			back_combo_used = false;
+		}
+		back_was = back_btn;
 		if (ota_msg_frames > 0 && --ota_msg_frames == 0)
 			ota_status_msg[0] = '\0';
+
+		if (series_drawer_open) {
+			if (fire_up && series_drawer_sel > 0) {
+				series_drawer_sel--;
+				sfx_play(SFX_LIST);
+			}
+			if (fire_down && series_drawer_sel < DRAWER_ITEMS - 1) {
+				series_drawer_sel++;
+				sfx_play(SFX_LIST);
+			}
+			if (((pad->buttons & INPUT_GAMEPAD_B) != 0) && !b_was) {
+				series_drawer_open = false;
+				sfx_play(SFX_BACK);
+			} else if (a_pressed) {
+				series_drawer_open = false;
+				sfx_play(SFX_SELECT);
+				switch (series_drawer_sel) {
+				case 0: library = false; tab = TAB_GAMES; break;
+				case 1: tab = TAB_GAMES; library = true; lib_sel = 0; lib_scroll = 0; break;
+				case 2: press_tile = FILES_TILE; press_frame = 0; press_wait = 1; break;
+				case 3: library = false; tab = TAB_SETTINGS; break;
+				case 4: series_drawer_open = true; (void)ota_download_and_apply(); ota_msg_frames = 360; break;
+				case 5: series_show_signin(); break;
+				case 6: series_eject_tray(); break;
+				case 7: shutdown_begin(1); break;
+				case 8: shutdown_begin(2); break;
+				default: break;
+				}
+			}
+			fire_left = fire_right = fire_up = fire_down = a_pressed = false;
+		} else if (tab == TAB_GAMES && !library && !in_app && !details && flyout < 0 && launch_fade < 0 && !pressing) {
+			if (series_home_row == 0 && fire_down) {
+				series_home_row = 1;
+				fire_down = false;
+				sfx_play(SFX_LIST);
+			} else if (series_home_row == 1) {
+				if (fire_up) {
+					series_home_row = 0;
+					sfx_play(SFX_LIST);
+				} else if (fire_left && series_card_sel > 0) {
+					series_card_sel--;
+					sfx_play(SFX_LIST);
+				} else if (fire_right && series_card_sel < 3) {
+					series_card_sel++;
+					sfx_play(SFX_LIST);
+				} else if (a_pressed) {
+					sfx_play(SFX_SELECT);
+					if (series_card_sel == 0) { flyout = 3; fly_sel = 0; }
+					else if (series_card_sel == 1) { press_tile = FILES_TILE; press_frame = 0; press_wait = 1; }
+					else if (series_card_sel == 2) { flyout = 5; fly_sel = 0; }
+					else if (series_card_sel == 3) { library = true; lib_sel = 0; lib_scroll = 0; }
+				}
+				fire_left = fire_right = fire_up = fire_down = a_pressed = false;
+			}
+		}
 		const bool b_now = pad->buttons & INPUT_GAMEPAD_B;
 		const bool b_edge = b_now && !b_was;
 		const bool details_were_open = details;
@@ -10414,6 +10521,8 @@ fly_sel = 1;
 		// A video that has come in covers the whole screen: what is under it isn't drawn.
 		if (!(vid_on && vid_e >= 0.5f)) {
 		draw_background();
+		if (tab == TAB_GAMES && !library && app_e < 0.5f)
+			series_draw_hero_bg();
 		{
 			// The titles and the clock rise first.
 			float ia;
@@ -10428,7 +10537,7 @@ fly_sel = 1;
 	g_dy -= (int32_t)(titles_e * 150.0f) + (int32_t)(app_e * 150.0f);
 	g_alpha *= 1.0f - (titles_e * 1.5f > 1.0f ? 1.0f : titles_e * 1.5f);
 	g_alpha *= 1.0f - (app_e * 1.5f > 1.0f ? 1.0f : app_e * 1.5f);
-	draw_header(tab_from, tab, eased);
+	series_draw_top_bar(tab, library);
 	g_dy = keep_header_dy;
 	g_alpha = keep_header_alpha;
 	if (titles_e > 0.0f) {
@@ -10508,6 +10617,7 @@ draw_status();
 		upick_draw(games[detail_game].name);
 		draw_popup();
 		apps_draw();
+		series_draw_drawer();
 		}
 		vid_draw();
 		hints_draw();
@@ -10830,8 +10940,9 @@ static bool restart_once_after_boot(void)
 		return false;
 	}
 	close(fd);
-	boot_log("start: first start since boot; restarting");
-	return true;
+	boot_log("start: first start since boot; relaunching Metro 720");
+	(void)xsdk_launch("game:/Metrodash.xex", NULL, 0);
+	return false;
 }
 
 // ---- getting ready: what the first screen needs, read and worked out on the other cores while the display is waited for and

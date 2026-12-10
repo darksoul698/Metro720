@@ -5,3 +5,4 @@ __pycache__/
 # the debugging plugin's secret token: never commit these
 tools/debuglink.json
 debug.txt
+*.zip
