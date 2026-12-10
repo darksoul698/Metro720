@@ -9550,7 +9550,7 @@ settings_sub_step();
 			fire_left = fire_right = fire_up = fire_down = a_pressed = false;
 			if (--press_wait == 0)
 				a_pressed = true;
-		} else if (a_pressed && !in_app && !details && flyout < 0 && launch_fade < 0) {
+		} else if (a_pressed && !in_app && !details && !series_drawer_open && !(tab == TAB_GAMES && !library && series_home_row == 1) && flyout < 0 && launch_fade < 0) {
 			press_tile = press_setting = -1;
 			if (library && lib_count)
 				press_tile = (int)lib_list[lib_sel];
@@ -9581,8 +9581,8 @@ settings_sub_step();
 		const bool ota_combo = y_now && back_btn;
 		if (ota_combo && !ota_y_prev) {
 			back_combo_used = true;
-			(void)ota_download_and_apply();
-			ota_msg_frames = 300;
+			ota_start_async();
+			ota_msg_frames = 600;
 		}
 		ota_y_prev = ota_combo;
 		if (back_btn) {
@@ -9592,15 +9592,19 @@ settings_sub_step();
 		} else if (back_was) {
 			if (!back_combo_used && back_tap_frames < 28 && !in_app && !details && flyout < 0 && launch_fade < 0) {
 				series_drawer_open = !series_drawer_open;
+				if (series_drawer_open) { press_wait = 0; press_frame = -1; }
 				sfx_play(series_drawer_open ? SFX_OPEN : SFX_BACK);
 			}
 			back_tap_frames = 0;
 			back_combo_used = false;
 		}
 		back_was = back_btn;
-		if (ota_msg_frames > 0 && --ota_msg_frames == 0)
+		if (ota_poll_launch())
+			ota_msg_frames = 360;
+		if (!__atomic_load_n(&ota_busy, __ATOMIC_ACQUIRE) && ota_msg_frames > 0 && --ota_msg_frames == 0)
 			ota_status_msg[0] = '\0';
 
+		const bool drawer_consumed = series_drawer_open;
 		if (series_drawer_open) {
 			if (fire_up && series_drawer_sel > 0) {
 				series_drawer_sel--;
@@ -9621,7 +9625,7 @@ settings_sub_step();
 				case 1: tab = TAB_GAMES; library = true; lib_sel = 0; lib_scroll = 0; break;
 				case 2: press_tile = FILES_TILE; press_frame = 0; press_wait = 1; break;
 				case 3: library = false; tab = TAB_SETTINGS; break;
-				case 4: series_drawer_open = true; (void)ota_download_and_apply(); ota_msg_frames = 360; break;
+				case 4: series_drawer_open = true; ota_start_async(); ota_msg_frames = 600; break;
 				case 5: series_show_signin(); break;
 				case 6: series_eject_tray(); break;
 				case 7: shutdown_begin(1); break;
@@ -9656,7 +9660,7 @@ settings_sub_step();
 			}
 		}
 		const bool b_now = pad->buttons & INPUT_GAMEPAD_B;
-		const bool b_edge = b_now && !b_was;
+		const bool b_edge = !drawer_consumed && b_now && !b_was;
 		const bool details_were_open = details;
 		const uint32_t shown_count = tab == TAB_GAMES ? game_list_count : tab == TAB_APPS ? app_list_count : 0;
 		if (details && flyout < 0) {
@@ -9721,7 +9725,7 @@ settings_sub_step();
 			fire_left = fire_right = fire_up = fire_down = a_pressed = false;
 		} else if (details) {
 			// A picture menu is open over the details; it takes the pad.
-		} else if (y_now && !y_was && !in_app && !pressing && launch_fade < 0 && flyout < 0 && (library ? lib_count > 0 : shown_count > 0) &&
+		} else if (y_now && !y_was && !drawer_consumed && !in_app && !pressing && launch_fade < 0 && flyout < 0 && (library ? lib_count > 0 : shown_count > 0) &&
 			!(library && (lib_list[lib_sel] == MINIGAMES_TILE || lib_list[lib_sel] == INSTALLER_TILE || lib_list[lib_sel] == FILES_TILE ||
 				lib_list[lib_sel] == TORRENT_TILE || lib_list[lib_sel] == MEDIA_TILE)) &&
 			!(!library && tab == TAB_APPS && (app_list[selected[tab]] == FILES_TILE || app_list[selected[tab]] == TORRENT_TILE || app_list[selected[tab]] == MEDIA_TILE)) &&
@@ -9737,7 +9741,7 @@ settings_sub_step();
 			sfx_play(SFX_OPEN);
 		}
 		// Y on one of the dashboard's own tiles: whether it stays on the apps page.
-		if (y_now && !y_was && !in_app && !pressing && !details && launch_fade < 0 && flyout < 0 &&
+		if (y_now && !y_was && !drawer_consumed && !in_app && !pressing && !details && launch_fade < 0 && flyout < 0 &&
 			(library ? lib_count > 0 : tab == TAB_APPS && app_list_count > 0)) {
 			const uint32_t under = library ? lib_list[lib_sel] : app_list[selected[tab]];
 			if (under == INSTALLER_TILE || under == FILES_TILE || under == TORRENT_TILE || under == MEDIA_TILE) {
