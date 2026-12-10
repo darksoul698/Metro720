@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "version.h"
 
 static bool series_drawer_open = false;
 static int series_drawer_sel = 0;
@@ -121,6 +122,31 @@ static void series_draw_hero_bg(void)
         }
 }
 
+static int series_cpu_c = 0;
+static int series_gpu_c = 0;
+static uint32_t series_temp_tick = 0;
+
+static void series_poll_temps(void)
+{
+        if (series_temp_tick++ % 120u != 0u)
+                return;
+        HANDLE kernel = 0;
+        void *addr = NULL;
+        if (NT_SUCCESS(XexGetModuleHandle("xboxkrnl.exe", &kernel)) && kernel &&
+            NT_SUCCESS(XexGetProcedureAddress(kernel, 0x29, &addr)) && addr) {
+                typedef void (*SmcFn)(uint8_t *, uint8_t *);
+                uint8_t tx[16] = { 0x07 };
+                uint8_t rx[16] = { 0 };
+                ((SmcFn)addr)(tx, rx);
+                const int cpu = (int)rx[2];
+                const int gpu = (int)rx[4];
+                if (cpu >= 15 && cpu <= 115)
+                        series_cpu_c = cpu;
+                if (gpu >= 15 && gpu <= 115)
+                        series_gpu_c = gpu;
+        }
+}
+
 static void series_draw_top_bar(uint32_t active_tab, bool lib_open)
 {
         char gamer[32] = "Jogador";
@@ -131,7 +157,9 @@ static void series_draw_top_bar(uint32_t active_tab, bool lib_open)
         ct_circle(54, 52, 20, mix_color(accent_color, 0xFF1B2432, 0.45f));
         font_icon(ICON_CONTROLLER, 40, 38, 28, 28, 0xFFFFFFFF);
         txt(84, 38, 1, COLOR_TEXT, gamer);
-        txt(84, 57, 1, COLOR_MUTED, "Metro 720");
+        char ver_sub[64];
+        snprintf(ver_sub, sizeof ver_sub, "Metro 720 %s · %s", METRO720_VERSION, (fb_w == 1920) ? "1080p" : "720p");
+        txt(84, 57, 1, COLOR_MUTED, ver_sub);
 
         /* 3 icones Fluent UI centralizados no topo (Inicio, Biblioteca, Configuracoes) */
         const int active_hub = lib_open ? 1 : (active_tab == TAB_SETTINGS ? 2 : 0);
@@ -144,6 +172,24 @@ static void series_draw_top_bar(uint32_t active_tab, bool lib_open)
                 font_icon(hub_icons[i], ix, 34, 30, 30, lit ? 0xFFFFFFFF : 0x88FFFFFF);
                 if (lit)
                         ct_rrect(ix + 4, 70, 22, 4, 2, accent_color);
+        }
+
+        /* Telemetria discreta abaixo do relogio (SMC CPU/GPU + modo de video) */
+        series_poll_temps();
+        char hw_line[64];
+        if (series_cpu_c > 0 && series_gpu_c > 0)
+                snprintf(hw_line, sizeof hw_line, "CPU %d\xC2\xB0" "C  GPU %d\xC2\xB0" "C  %s",
+                         series_cpu_c, series_gpu_c, (fb_w == 1920) ? "1080p" : "720p");
+        else
+                snprintf(hw_line, sizeof hw_line, "%ux%u", (unsigned)fb_w, (unsigned)fb_h);
+        txt((int32_t)screen_w - MARGIN_X - text_width(FONT_SMALL, hw_line), 76, 1, COLOR_MUTED, hw_line);
+
+        /* Toast de status OTA no topo se disparado com o menu lateral fechado */
+        if (!series_drawer_open && ota_status_msg[0]) {
+                const int32_t tw = text_width(FONT_SMALL, ota_status_msg) + 36;
+                const int32_t tx = (int32_t)screen_w / 2 - tw / 2;
+                ct_rrect(tx, 84, tw, 32, 8, 0xEE182232u);
+                txt(tx + 18, 91, 1, 0xFFFFFFFFu, ota_status_msg);
         }
 }
 
@@ -227,7 +273,9 @@ static void series_draw_drawer(void)
         ct_circle(x + 44, y + 46, 22, mix_color(accent_color, 0xFF202A3A, 0.35f));
         font_icon(ICON_CONTROLLER, x + 28, y + 30, 32, 32, 0xFFFFFFFF);
         txt(x + 78, y + 30, 2, COLOR_TEXT, gamer);
-        txt(x + 78, y + 56, 1, accent_color, "Metro 720");
+        char dr_sub[64];
+        snprintf(dr_sub, sizeof dr_sub, "Metro 720 %s · %s", METRO720_VERSION, (fb_w == 1920) ? "1080p" : "720p");
+        txt(x + 78, y + 56, 1, accent_color, dr_sub);
 
         static const char *const labels[DRAWER_ITEMS] = {
                 "Inicio",

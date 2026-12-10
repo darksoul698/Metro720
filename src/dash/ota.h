@@ -10,6 +10,7 @@
 
 #include "tls_client.h"
 #include "update_request.h"
+#include "version.h"
 #include "xsdk/log.h"
 #include "xsdk/xam.h"
 
@@ -179,6 +180,17 @@ static int ota_download_and_apply(void)
                 memcpy(json, mdata, mlen);
                 json[mlen] = '\0';
                 free(mdata);
+
+                char remote_ver[32] = "";
+                if (ota_json_extract_str(json, json + mlen, "version", remote_ver, sizeof remote_ver)) {
+                        if (strcmp(remote_ver, METRO720_VERSION) == 0) {
+                                free(json);
+                                snprintf(ota_status_msg, sizeof ota_status_msg, "OTA: ja atualizado (%s)", METRO720_VERSION);
+                                xsdk_log_write("ota: already on %s", METRO720_VERSION);
+                                return 0;
+                        }
+                        snprintf(ota_status_msg, sizeof ota_status_msg, "OTA: atualizando para %.24s...", remote_ver);
+                }
 
                 if (ota_download_pkg_from_manifest(json, "metro720_core", "game:/Metrodash.new.xex", "Metrodash.xex"))
                         downloaded++;

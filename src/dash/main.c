@@ -29,6 +29,7 @@
 #include "video.h"
 #include "fileops.h"
 #include "font.h"
+#include "version.h"
 #include "fsx.h"
 #include "ftp.h"
 #include "iso2god.h"
@@ -4689,7 +4690,7 @@ static void draw_status(void)
 	// On the line of the section titles, and on the same right margin as the button hints below.
 	const int32_t clock_x = (int32_t)screen_w - MARGIN_X - text_width(FONT_SMALL, clock_text);
 	txt(clock_x, 54, 1, COLOR_TEXT, clock_text);
-	const char *const brand = "METRO 720";
+	const char *const brand = "METRO 720 " METRO720_VERSION;
 	const int32_t brand_w = text_width(FONT_SMALL, brand);
 	const int32_t brand_x = clock_x - brand_w - 28;
 	ct_circle(brand_x - 14, 65, 5, net_linked ? accent_color : COLOR_MUTED);
