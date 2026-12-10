@@ -265,7 +265,9 @@ static void series_draw_drawer(void)
                 txt(x + 66, iy + 13, 1, COLOR_TEXT, labels[i]);
         }
 
-        if (ota_status_msg[0])
-                txt(x + 22, y + h - 54, 1, accent_color, ota_status_msg);
+        if (ota_status_msg[0]) {
+                ct_rrect(x + 14, y + h - 66, w - 28, 30, 8, 0xEE1F2B3Eu);
+                txt(x + 24, y + h - 59, 1, 0xFFFFFFFFu, ota_status_msg);
+        }
         txt(x + 22, y + h - 30, 1, COLOR_MUTED, "A Selecionar    Back / B Fechar");
 }

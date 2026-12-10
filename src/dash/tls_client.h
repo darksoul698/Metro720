@@ -155,6 +155,10 @@ typedef struct {
         char path[2048];
         char req[2560];
         char next_url[2048];
+        br_ssl_client_context sc;
+        br_x509_minimal_context dummy_xc;
+        TlsX509NoDateCtx xc;
+        br_sslio_context ioc;
 } TlsUrlScratch;
 
 static int tls_fetch_url_impl(TlsUrlScratch *scr, const char *initial_url, size_t max_bytes, uint8_t **out_body, size_t *out_len)
@@ -193,9 +197,6 @@ static int tls_fetch_url_impl(TlsUrlScratch *scr, const char *initial_url, size_
                         return -1;
                 }
 
-                br_ssl_client_context sc;
-                TlsX509NoDateCtx xc;
-                br_sslio_context ioc;
                 uint8_t *iobuf = NULL;
                 if (use_tls) {
                         iobuf = malloc(BR_SSL_BUFSIZE_BIDI);
@@ -203,27 +204,30 @@ static int tls_fetch_url_impl(TlsUrlScratch *scr, const char *initial_url, size_
                                 close(fd);
                                 return -1;
                         }
-                        br_x509_minimal_context dummy_xc;
-                        xc.vtable = &tls_x509_vtable;
-                        br_ssl_client_init_full(&sc, &dummy_xc, NULL, 0);
-                        br_ssl_engine_set_x509(&sc.eng, &xc.vtable);
-                        br_ssl_engine_set_buffer(&sc.eng, iobuf, BR_SSL_BUFSIZE_BIDI, 1);
+                        memset(&scr->sc, 0, sizeof scr->sc);
+                        memset(&scr->dummy_xc, 0, sizeof scr->dummy_xc);
+                        memset(&scr->xc, 0, sizeof scr->xc);
+                        memset(&scr->ioc, 0, sizeof scr->ioc);
+                        scr->xc.vtable = &tls_x509_vtable;
+                        br_ssl_client_init_full(&scr->sc, &scr->dummy_xc, NULL, 0);
+                        br_ssl_engine_set_x509(&scr->sc.eng, &scr->xc.vtable);
+                        br_ssl_engine_set_buffer(&scr->sc.eng, iobuf, BR_SSL_BUFSIZE_BIDI, 1);
 
                         struct timespec ts;
                         clock_gettime(CLOCK_MONOTONIC, &ts);
                         uint8_t seed[32];
-                        uint64_t v = (uint64_t)ts.tv_nsec ^ ((uint64_t)ts.tv_sec << 24) ^ (uintptr_t)&sc;
+                        uint64_t v = (uint64_t)ts.tv_nsec ^ ((uint64_t)ts.tv_sec << 24) ^ (uintptr_t)&scr->sc;
                         for (size_t i = 0; i < sizeof seed; i++) {
                                 v = v * 6364136223846793005ULL + 1442695040888963407ULL;
                                 seed[i] = (uint8_t)(v >> 56);
                         }
-                        br_ssl_engine_inject_entropy(&sc.eng, seed, sizeof seed);
-                        if (!br_ssl_client_reset(&sc, scr->host, 0)) {
+                        br_ssl_engine_inject_entropy(&scr->sc.eng, seed, sizeof seed);
+                        if (!br_ssl_client_reset(&scr->sc, scr->host, 0)) {
                                 free(iobuf);
                                 close(fd);
                                 return -1;
                         }
-                        br_sslio_init(&ioc, &sc.eng, tls_sock_read, &fd, tls_sock_write, &fd);
+                        br_sslio_init(&scr->ioc, &scr->sc.eng, tls_sock_read, &fd, tls_sock_write, &fd);
                 }
 
                 const int rlen = snprintf(scr->req, sizeof scr->req,
@@ -232,7 +236,7 @@ static int tls_fetch_url_impl(TlsUrlScratch *scr, const char *initial_url, size_
                 bool sent_ok = false;
                 if (rlen > 0 && (size_t)rlen < sizeof scr->req) {
                         if (use_tls)
-                                sent_ok = (br_sslio_write_all(&ioc, scr->req, (size_t)rlen) == 0 && br_sslio_flush(&ioc) == 0);
+                                sent_ok = (br_sslio_write_all(&scr->ioc, scr->req, (size_t)rlen) == 0 && br_sslio_flush(&scr->ioc) == 0);
                         else
                                 sent_ok = (send(fd, scr->req, (size_t)rlen, 0) == rlen);
                 }
@@ -251,14 +255,14 @@ static int tls_fetch_url_impl(TlsUrlScratch *scr, const char *initial_url, size_
                 size_t total = 0;
                 while (total < max_bytes) {
                         const int got = use_tls
-                                ? br_sslio_read(&ioc, buf + total, max_bytes - total)
+                                ? br_sslio_read(&scr->ioc, buf + total, max_bytes - total)
                                 : (int)recv(fd, buf + total, max_bytes - total, 0);
                         if (got <= 0)
                                 break;
                         total += (size_t)got;
                 }
                 if (use_tls)
-                        (void)br_sslio_close(&ioc);
+                        (void)br_sslio_close(&scr->ioc);
                 free(iobuf);
                 close(fd);
 
