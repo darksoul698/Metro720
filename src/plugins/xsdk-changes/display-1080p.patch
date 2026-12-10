@@ -1,0 +1,145 @@
+diff --git a/include/xsdk/display.h b/include/xsdk/display.h
+index 0e307d0..d644b40 100644
+--- a/include/xsdk/display.h
++++ b/include/xsdk/display.h
+@@ -18,6 +18,7 @@ typedef enum {
+ 	XSDK_DISPLAY_720P,
+ 	// The kernel's own front buffer and scaling, 640x480 on the console tested.
+ 	XSDK_DISPLAY_KERNEL,
++	XSDK_DISPLAY_1080P,
+ } XsdkDisplayMode;
+ 
+ // Takes the display and returns the front buffer's size; STATUS_NOT_SUPPORTED where there is none, as in Xenia.
+diff --git a/src/display.c b/src/display.c
+index 2c81e3f..3ad6b09 100644
+--- a/src/display.c
++++ b/src/display.c
+@@ -51,6 +51,8 @@ enum {
+ 	LUT_ALL_CHANNELS = 7,
+ 	WIDTH_720P = 1280,
+ 	HEIGHT_720P = 720,
++	WIDTH_1080P = 1920,
++	HEIGHT_1080P = 1080,
+ 	SCALE_ONE_LOG2 = 24,
+ 	// 2 taps each way through the built-in filter, the only setting that scaled whole (docs/HARDWARE.md).
+ 	TWO_TAPS = 0x101,
+@@ -92,6 +94,9 @@ static const uint32_t scaler_registers[SCALER_REGISTERS] = { AVIVO_D1SCL_SCALER_
+ 	UNKNOWN_1972 };
+ 
+ static bool is_open;
++// Set once the title has shown a surface of its own and the LUT has been filled for it.
++static bool lut_filled;
++static uint32_t mode_width;
+ static uint32_t mode_height;
+ static Surface old_surface;
+ // Set while the title's front buffer is 1280x720 on the SDK's scaling rather than the kernel's.
+@@ -154,8 +159,8 @@ static void plan_values(uint32_t width, uint32_t height, uint32_t *values)
+ 	values[VERTICAL_PHASE] = phase(vertical);
+ }
+ 
+-// Plans 1280x720 filling the output.
+-static bool plan_scaler(void)
++// Plans 1920x1080 (when output supports it 1:1) or 1280x720 filling the output.
++static bool plan_scaler(XsdkDisplayMode mode, uint32_t *target_w, uint32_t *target_h)
+ {
+ 	VIDEO_MODE video;
+ 	VdQueryVideoMode(&video);
+@@ -169,8 +174,16 @@ static bool plan_scaler(void)
+ 	output_width = video.display_width;
+ 	output_height = video.display_height;
+ 	letterboxed = !video.is_widescreen || letterbox_forced;
+-	plan_values(WIDTH_720P, HEIGHT_720P, new_scaler);
+-	xsdk_log_write("display: 1280x720 %s to the %ux%u output", new_scaler[SCALER_ENABLE] ? "scaled" : "shown 1:1",
++	if (mode == XSDK_DISPLAY_1080P && !letterboxed && output_width >= WIDTH_1080P && output_height >= HEIGHT_1080P) {
++		*target_w = WIDTH_1080P;
++		*target_h = HEIGHT_1080P;
++	} else {
++		*target_w = WIDTH_720P;
++		*target_h = HEIGHT_720P;
++	}
++	plan_values(*target_w, *target_h, new_scaler);
++	xsdk_log_write("display: %ux%u %s to the %ux%u output", (unsigned)*target_w, (unsigned)*target_h,
++		new_scaler[SCALER_ENABLE] ? "scaled" : "shown 1:1",
+ 		(unsigned)video.display_width, (unsigned)video.display_height);
+ 	if (letterboxed)
+ 		xsdk_log_write("display: xsdk_present letterboxes its frames, as %s",
+@@ -218,21 +231,21 @@ NTSTATUS xsdk_display_open(XsdkDisplayMode mode, uint32_t *width, uint32_t *heig
+ 		xsdk_log_write("display: no display controller");
+ 		return STATUS_NOT_SUPPORTED;
+ 	}
+-	const NTSTATUS status = fill_lut();
+-	if (!NT_SUCCESS(status)) {
+-		xsdk_log_write("display: the LUT autofill didn't finish: 0x%08X", (unsigned)status);
+-		return status;
+-	}
++	// The LUT is left as it is until a surface of the title's is on screen (show_done): between titles it can be blank, and
++	// filling it here showed whatever was by then in the memory of the surface before, a screen of noise.
++	lut_filled = false;
+ 	old_surface = (Surface){
+ 		.address = gpu_registers[D1GRPH_PRIMARY_SURFACE_ADDRESS],
+ 		.pitch = gpu_registers[D1GRPH_PITCH],
+ 		.x_end = gpu_registers[D1GRPH_X_END],
+ 		.y_end = gpu_registers[D1GRPH_Y_END],
+ 	};
+-	scaling = mode == XSDK_DISPLAY_720P && plan_scaler();
++	uint32_t target_w = WIDTH_720P, target_h = HEIGHT_720P;
++	scaling = (mode == XSDK_DISPLAY_720P || mode == XSDK_DISPLAY_1080P) && plan_scaler(mode, &target_w, &target_h);
+ 	scaler_applied = false;
+-	*width = scaling ? WIDTH_720P : viewport >> 16;
+-	*height = scaling ? HEIGHT_720P : viewport & 0xFFFF;
++	*width = scaling ? target_w : viewport >> 16;
++	*height = scaling ? target_h : viewport & 0xFFFF;
++	mode_width = *width;
+ 	mode_height = *height;
+ 	is_open = true;
+ 	return STATUS_SUCCESS;
+@@ -286,6 +299,21 @@ static void wait_for_scaler(uint32_t height)
+ 		(unsigned)waited_us);
+ }
+ 
++// After the title's first surface is on screen: the LUT's linear ramp, without which the screen can stay black.
++static NTSTATUS show_done(NTSTATUS shown)
++{
++	if (lut_filled || !NT_SUCCESS(shown))
++		return shown;
++	// A frame for the display to have taken the surface and the scaler.
++	(void)xsdk_thread_sleep(20);
++	const NTSTATUS status = fill_lut();
++	if (!NT_SUCCESS(status))
++		xsdk_log_write("display: the LUT autofill didn't finish: 0x%08X", (unsigned)status);
++	else
++		lut_filled = true;
++	return status;
++}
++
+ // The display takes it at once (docs/HARDWARE.md, "The vblank callback, flips and giving the callback back").
+ void xsdk_display_flip(uint32_t address)
+ {
+@@ -302,8 +330,8 @@ NTSTATUS xsdk_display_show(uint32_t address, uint32_t pitch_pixels)
+ 	assert(is_open);
+ 	const Surface surface = { .address = address, .pitch = pitch_pixels, .x_end = pitch_pixels, .y_end = mode_height };
+ 	if (!scaling)
+-		return apply(&surface);
+-	DisplaySize size = { .pitch = pitch_pixels, .width = WIDTH_720P, .height = mode_height };
++		return show_done(apply(&surface));
++	DisplaySize size = { .pitch = pitch_pixels, .width = mode_width, .height = mode_height };
+ 	memcpy(size.scaler, new_scaler, sizeof size.scaler);
+ 	return xsdk_display_show_sized(address, &size);
+ }
+@@ -317,14 +345,14 @@ NTSTATUS xsdk_display_show_sized(uint32_t address, const DisplaySize *size)
+ 		write_scaler(size->scaler);
+ 	shown_size = *size;
+ 	if (scaler_applied)
+-		return apply(&surface);
++		return show_done(apply(&surface));
+ 	// Not at open, while XAM's 640x480 surface still shows: the scaler changes with the first 1280x720 surface.
+ 	write_scaler(size->scaler);
+ 	scaler_applied = true;
+ 	const NTSTATUS status = apply(&surface);
+ 	// So a vblank callback set next doesn't read the line counter on the old scale (docs/HARDWARE.md).
+ 	wait_for_scaler(size->height);
+-	return status;
++	return show_done(status);
+ }
+ 
+ void xsdk_display_flip_sized(uint32_t address, const DisplaySize *size)

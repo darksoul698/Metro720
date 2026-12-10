@@ -15,6 +15,9 @@ fi
 if ! grep -q xsdk_gpu_guide_words "$XSDK/src/gpu.c"; then
         git -C "$XSDK" apply --whitespace=nowarn "$ROOT/src/plugins/xsdk-changes/gpu-guide-words.patch"
 fi
+if ! grep -q WIDTH_1080P "$XSDK/src/display.c"; then
+        git -C "$XSDK" apply --whitespace=nowarn "$ROOT/src/plugins/xsdk-changes/display-1080p.patch"
+fi
 if [ ! -f "$XSDK/build/libxsdk.a" ] || [ ! -f "$XSDK/build/host/libxsc.so" ]; then
         make -C "$XSDK" -j"$(nproc)" TOOLCHAIN="$TOOLCHAIN/bin/powerpc-xsdk-elf-" build/libxsdk.a build/host/libxsc.so
 fi

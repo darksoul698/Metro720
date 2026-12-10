@@ -58,6 +58,7 @@ static Face faces[FONT_COUNT] = {
 	[FONT_TITLE] = { .pixels = 58.0f, .cell_height = 60 },
 };
 
+static const float FONT_BAKE_SCALE = 1.5f;
 static bool ready;
 static int atlas_w, atlas_h;
 static XsdkTexture atlas;
@@ -125,23 +126,24 @@ static bool bake(uint8_t *bitmap, int w, int h, const uint8_t *regular, const ui
 	for (int f = 0; f < FONT_COUNT && ok; f++) {
 		Face *const face = &faces[f];
 		const uint8_t *const data = f == FONT_TAB || f == FONT_TITLE ? light : regular;
-		// Small text is drawn over its texels at half steps, so it's baked at twice the detail.
-		stbtt_PackSetOversampling(&context, f == FONT_TAB || f == FONT_TITLE ? 1 : 2, f == FONT_TAB || f == FONT_TITLE ? 1 : 2);
+		const float baked_px = face->pixels * FONT_BAKE_SCALE;
+		const unsigned ov = (f == FONT_SMALL) ? 2u : 1u;
+		stbtt_PackSetOversampling(&context, ov, ov);
 		stbtt_pack_range ranges[3];
 		memset(ranges, 0, sizeof ranges);
-		ranges[0] = (stbtt_pack_range){ .font_size = face->pixels, .first_unicode_codepoint_in_range = ASCII_FIRST,
+		ranges[0] = (stbtt_pack_range){ .font_size = baked_px, .first_unicode_codepoint_in_range = ASCII_FIRST,
 			.num_chars = ASCII_COUNT, .chardata_for_range = face->ascii };
 		int ranges_used = 1;
 		if (face->latin) {
-			ranges[1] = (stbtt_pack_range){ .font_size = face->pixels, .first_unicode_codepoint_in_range = LATIN_FIRST,
+			ranges[1] = (stbtt_pack_range){ .font_size = baked_px, .first_unicode_codepoint_in_range = LATIN_FIRST,
 				.num_chars = LATIN_COUNT, .chardata_for_range = face->latin_chars };
-			ranges[2] = (stbtt_pack_range){ .font_size = face->pixels, .array_of_unicode_codepoints = (int *)extra_points,
+			ranges[2] = (stbtt_pack_range){ .font_size = baked_px, .array_of_unicode_codepoints = (int *)extra_points,
 				.num_chars = EXTRA_COUNT, .chardata_for_range = face->extra };
 			ranges_used = 3;
 		}
 		ok = stbtt_PackFontRanges(&context, data, 0, ranges, ranges_used) != 0;
 		if (ok && face->cyrillic && cyrillic) {
-			stbtt_pack_range cyr = { .font_size = face->pixels, .first_unicode_codepoint_in_range = CYR_FIRST, .num_chars = CYR_COUNT,
+			stbtt_pack_range cyr = { .font_size = baked_px, .first_unicode_codepoint_in_range = CYR_FIRST, .num_chars = CYR_COUNT,
 				.chardata_for_range = face->cyr_chars };
 			ok = stbtt_PackFontRanges(&context, cyrillic, 0, &cyr, 1) != 0;
 		}
@@ -390,7 +392,7 @@ int32_t font_width_scaled(int font, float scale, const char *utf8)
 		const stbtt_packedchar *array;
 		int index;
 		const stbtt_packedchar *glyph = find_glyph(face, next_point(&utf8), &array, &index);
-		width += glyph->xadvance * scale;
+		width += glyph->xadvance * (scale / FONT_BAKE_SCALE);
 	}
 	return (int32_t)(width + 0.5f);
 }
@@ -415,7 +417,8 @@ void font_draw_scaled(int32_t x, int32_t baseline, int font, float scale, uint32
 		(void)find_glyph(face, next_point(&utf8), &array, &index);
 		float xpos = 0.0f, ypos = 0.0f;
 		stbtt_aligned_quad q;
-		stbtt_GetPackedQuad(array, atlas_w, atlas_h, index, &xpos, &ypos, &q, scale == 1.0f);
+		const float ds = scale / FONT_BAKE_SCALE;
+		stbtt_GetPackedQuad(array, atlas_w, atlas_h, index, &xpos, &ypos, &q, 0);
 		if (q.x1 > q.x0 && q.y1 > q.y0) {
 			if (queued_count >= MAX_GLYPHS) {
 				if (!overflow_logged)
@@ -424,8 +427,8 @@ void font_draw_scaled(int32_t x, int32_t baseline, int font, float scale, uint32
 				return;
 			}
 			// Half a pixel up and left, as xsdk puts pixel centres where D3D9 does.
-			const float x0 = pen + q.x0 * scale - 0.5f, x1 = pen + q.x1 * scale - 0.5f;
-			const float y0 = base + q.y0 * scale - 0.5f, y1 = base + q.y1 * scale - 0.5f;
+			const float x0 = pen + q.x0 * ds - 0.5f, x1 = pen + q.x1 * ds - 0.5f;
+			const float y0 = base + q.y0 * ds - 0.5f, y1 = base + q.y1 * ds - 0.5f;
 			const float corners[4][4] = { { x0, y0, q.s0, q.t0 }, { x1, y0, q.s1, q.t0 }, { x0, y1, q.s0, q.t1 },
 				{ x1, y1, q.s1, q.t1 } };
 			float *v = &queued[queued_count * 4 * VERTEX_FLOATS];
@@ -442,7 +445,7 @@ void font_draw_scaled(int32_t x, int32_t baseline, int font, float scale, uint32
 			}
 			queued_count++;
 		}
-		pen += xpos * scale;
+		pen += xpos * ds;
 	}
 }
 

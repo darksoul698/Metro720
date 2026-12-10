@@ -2245,6 +2245,7 @@ static void force_art_begin(uint32_t game)
 // ---- box art: textures
 
 static uint32_t screen_w, screen_h;
+static uint32_t fb_w, fb_h;
 static XsdkShader quad_vs, quad_ps;
 static XsdkSamplerState sampler;
 static XsdkBlendState quad_blend;
@@ -2725,7 +2726,7 @@ static void cover_job_step(void)
 
 // ---- the background art of the game being launched
 
-enum { BG_W = 1280, BG_H = 720, BG_MAX_FILE = 12 * 1024 * 1024 };
+enum { BG_W = 1920, BG_H = 1080, BG_MAX_FILE = 12 * 1024 * 1024 };
 // BG_IDLE: nothing asked for; BG_LOADING: the thread is decoding it; BG_READY: pixels waiting to be put in the texture;
 // BG_SHOWN: in the texture; BG_NONE: there is none, or it failed.
 enum { BG_IDLE, BG_LOADING, BG_READY, BG_SHOWN, BG_NONE };
@@ -2991,6 +2992,21 @@ static void txt_scrolling(int32_t x, int32_t y, uint32_t scale, uint32_t argb, c
 static bool clip_on, clip_empty;
 static int32_t clip_x, clip_y, clip_w, clip_h;
 
+static void set_scissor_logical(int32_t x, int32_t y, int32_t w, int32_t h)
+{
+	if (w <= 0 || h <= 0) {
+		xsdk_gpu_set_scissor(0, 0, 0, 0);
+		return;
+	}
+	const uint32_t sx = (uint32_t)((int64_t)x * (int64_t)fb_w / (int64_t)screen_w);
+	const uint32_t sy = (uint32_t)((int64_t)y * (int64_t)fb_h / (int64_t)screen_h);
+	uint32_t ex = (uint32_t)(((int64_t)(x + w) * (int64_t)fb_w + (int64_t)screen_w - 1) / (int64_t)screen_w);
+	uint32_t ey = (uint32_t)(((int64_t)(y + h) * (int64_t)fb_h + (int64_t)screen_h - 1) / (int64_t)screen_h);
+	if (ex > fb_w) ex = fb_w;
+	if (ey > fb_h) ey = fb_h;
+	xsdk_gpu_set_scissor(sx, sy, ex > sx ? ex - sx : 0, ey > sy ? ey - sy : 0);
+}
+
 static void clip_begin(int32_t x, int32_t y, int32_t w, int32_t h)
 {
 	// What's queued was meant for the whole screen.
@@ -3017,7 +3033,7 @@ static void clip_begin(int32_t x, int32_t y, int32_t w, int32_t h)
 	clip_y = y;
 	clip_w = w;
 	clip_h = h;
-	xsdk_gpu_set_scissor((uint32_t)x, (uint32_t)y, (uint32_t)w, (uint32_t)h);
+	set_scissor_logical(x, y, w, h);
 }
 
 static void clip_end(void)
@@ -3026,7 +3042,7 @@ static void clip_end(void)
 	font_flush();
 	clip_on = false;
 	clip_empty = false;
-	xsdk_gpu_set_scissor(0, 0, screen_w, screen_h);
+	xsdk_gpu_set_scissor(0, 0, fb_w, fb_h);
 }
 
 static void rect(int32_t x, int32_t y, int32_t w, int32_t h, uint32_t argb)
@@ -3075,12 +3091,12 @@ static void rect(int32_t x, int32_t y, int32_t w, int32_t h, uint32_t argb)
 			*p++ = '\n';
 	}
 	*p = 0;
-	xsdk_gpu_set_scissor((uint32_t)x, (uint32_t)y, (uint32_t)w, (uint32_t)h);
+	set_scissor_logical(x, y, w, h);
 	xsdk_text_draw(x, y, 8, argb, text);
 	if (clip_on)
-		xsdk_gpu_set_scissor((uint32_t)clip_x, (uint32_t)clip_y, (uint32_t)clip_w, (uint32_t)clip_h);
+		set_scissor_logical(clip_x, clip_y, clip_w, clip_h);
 	else
-		xsdk_gpu_set_scissor(0, 0, screen_w, screen_h);
+		xsdk_gpu_set_scissor(0, 0, fb_w, fb_h);
 }
 
 // The part of a texture from (u0, v0) to (u1, v1) over the rectangle, faded by alpha.
@@ -10495,7 +10511,7 @@ fly_sel = 1;
 		slide_step(&lib_slide, library ? 1.0f : 0.0f);
 		apps_step();
 		const float lib_e = lib_slide.value;
-		xsdk_gpu_set_target(screen_w, screen_h);
+		xsdk_gpu_set_target_at(fb_w, fb_h, 0, 0);
 		font_begin_frame(screen_w, screen_h);
 		g_alpha = 1.0f;
 		g_dx = 0;
@@ -10646,7 +10662,7 @@ draw_status();
 }
 keep_awake();
 font_flush();
-xsdk_gpu_resolve(address, screen_w, screen_h, COLOR_BG);
+xsdk_gpu_resolve(address, fb_w, fb_h, COLOR_BG);
 		mark_show = scan_ms();
 		guide_stage = 3;
 		xsdk_present_end();
@@ -11074,12 +11090,21 @@ static bool open_screen(void)
 		xsdk_log_write("dash: xsdk_gpu_open failed: 0x%08X", (unsigned)status);
 		return false;
 	}
+	xsdk_gpu_set_resolve_clears(true, false);
 	boot_log("step: opening the display");
-	status = xsdk_present_open(XSDK_DISPLAY_720P, BUFFERS, SWAP_INTERVAL, &screen_w, &screen_h);
+	status = xsdk_present_open(XSDK_DISPLAY_1080P, BUFFERS, SWAP_INTERVAL, &fb_w, &fb_h);
 	if (!NT_SUCCESS(status)) {
 		xsdk_log_write("dash: xsdk_present_open failed: 0x%08X", (unsigned)status);
 		return false;
 	}
+	if (fb_w == 1920 && fb_h == 1080) {
+		screen_w = 1280;
+		screen_h = 720;
+	} else {
+		screen_w = fb_w;
+		screen_h = fb_h;
+	}
+	xsdk_log_write("dash: framebuffer %ux%u (UI canvas %ux%u)", (unsigned)fb_w, (unsigned)fb_h, (unsigned)screen_w, (unsigned)screen_h);
 	boot_log("step: display open, opening text");
 	status = xsdk_text_open();
 	if (!NT_SUCCESS(status)) {
@@ -11093,12 +11118,12 @@ static bool open_screen(void)
 		uint32_t address;
 		if (!NT_SUCCESS(xsdk_present_begin(&address, BEGIN_TIMEOUT_MS)))
 			break;
-		xsdk_gpu_set_target(screen_w, screen_h);
+		xsdk_gpu_set_target_at(fb_w, fb_h, 0, 0);
 		font_begin_frame(screen_w, screen_h);
 		// Drawn black, not just resolved: until something is drawn, eDRAM holds whatever it did, and a resolve would copy that.
 		rect(0, 0, (int32_t)screen_w, (int32_t)screen_h, 0xFF000000);
 		font_flush();
-		xsdk_gpu_resolve(address, screen_w, screen_h, 0xFF000000);
+		xsdk_gpu_resolve(address, fb_w, fb_h, 0xFF000000);
 		xsdk_present_end();
 	}
 	return true;
