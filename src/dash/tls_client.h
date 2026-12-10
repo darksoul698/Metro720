@@ -149,29 +149,35 @@ static int tls_parse_full_url(const char *url, bool *use_tls, char *host, size_t
         return 0;
 }
 
-static int tls_fetch_url(const char *initial_url, size_t max_bytes, uint8_t **out_body, size_t *out_len)
+typedef struct {
+        char current_url[2048];
+        char host[256];
+        char path[2048];
+        char req[2560];
+        char next_url[2048];
+} TlsUrlScratch;
+
+static int tls_fetch_url_impl(TlsUrlScratch *scr, const char *initial_url, size_t max_bytes, uint8_t **out_body, size_t *out_len)
 {
         *out_body = NULL;
         *out_len = 0;
-        char current_url[512];
-        snprintf(current_url, sizeof current_url, "%s", initial_url);
+        snprintf(scr->current_url, sizeof scr->current_url, "%s", initial_url);
 
-        for (int hop = 0; hop < 5; hop++) {
+        for (int hop = 0; hop < 6; hop++) {
                 bool use_tls = false;
-                char host[160], path[320];
                 uint16_t port = 80;
-                if (tls_parse_full_url(current_url, &use_tls, host, sizeof host, &port, path, sizeof path) != 0)
+                if (tls_parse_full_url(scr->current_url, &use_tls, scr->host, sizeof scr->host, &port, scr->path, sizeof scr->path) != 0)
                         return -1;
 
                 struct sockaddr_in addr;
                 memset(&addr, 0, sizeof addr);
                 addr.sin_family = AF_INET;
                 unsigned a = 0, b = 0, c = 0, d = 0;
-                if (sscanf(host, "%u.%u.%u.%u", &a, &b, &c, &d) == 4 && a < 256 && b < 256 && c < 256 && d < 256) {
+                if (sscanf(scr->host, "%u.%u.%u.%u", &a, &b, &c, &d) == 4 && a < 256 && b < 256 && c < 256 && d < 256) {
                         uint8_t *oct = (uint8_t *)&addr.sin_addr.s_addr;
                         oct[0] = (uint8_t)a; oct[1] = (uint8_t)b; oct[2] = (uint8_t)c; oct[3] = (uint8_t)d;
                 } else {
-                        if (!host_address(host, &addr))
+                        if (!host_address(scr->host, &addr))
                                 return -1;
                 }
                 addr.sin_port = htons(port);
@@ -212,7 +218,7 @@ static int tls_fetch_url(const char *initial_url, size_t max_bytes, uint8_t **ou
                                 seed[i] = (uint8_t)(v >> 56);
                         }
                         br_ssl_engine_inject_entropy(&sc.eng, seed, sizeof seed);
-                        if (!br_ssl_client_reset(&sc, host, 0)) {
+                        if (!br_ssl_client_reset(&sc, scr->host, 0)) {
                                 free(iobuf);
                                 close(fd);
                                 return -1;
@@ -220,16 +226,15 @@ static int tls_fetch_url(const char *initial_url, size_t max_bytes, uint8_t **ou
                         br_sslio_init(&ioc, &sc.eng, tls_sock_read, &fd, tls_sock_write, &fd);
                 }
 
-                char req[1024];
-                const int rlen = snprintf(req, sizeof req,
+                const int rlen = snprintf(scr->req, sizeof scr->req,
                         "GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: Metro720/1.0\r\nAccept: */*\r\nConnection: close\r\n\r\n",
-                        path, host);
+                        scr->path, scr->host);
                 bool sent_ok = false;
-                if (rlen > 0) {
+                if (rlen > 0 && (size_t)rlen < sizeof scr->req) {
                         if (use_tls)
-                                sent_ok = (br_sslio_write_all(&ioc, req, (size_t)rlen) == 0 && br_sslio_flush(&ioc) == 0);
+                                sent_ok = (br_sslio_write_all(&ioc, scr->req, (size_t)rlen) == 0 && br_sslio_flush(&ioc) == 0);
                         else
-                                sent_ok = (send(fd, req, (size_t)rlen, 0) == rlen);
+                                sent_ok = (send(fd, scr->req, (size_t)rlen, 0) == rlen);
                 }
                 if (!sent_ok) {
                         free(iobuf);
@@ -271,25 +276,29 @@ static int tls_fetch_url(const char *initial_url, size_t max_bytes, uint8_t **ou
                         }
                 }
                 if ((status == 301 || status == 302 || status == 307 || status == 308) && body_off > 0) {
-                        char next_url[512] = { 0 };
+                        memset(scr->next_url, 0, sizeof scr->next_url);
                         for (size_t i = 0; i + 10 < body_off; i++) {
                                 if (!strncasecmp((const char *)buf + i, "\nLocation:", 10)) {
                                         const char *lp = (const char *)buf + i + 10;
                                         while (*lp == ' ' || *lp == '\t')
                                                 lp++;
                                         size_t k = 0;
-                                        while (lp[k] && lp[k] != '\r' && lp[k] != '\n' && k + 1 < sizeof next_url) {
-                                                next_url[k] = lp[k];
+                                        while (lp[k] && lp[k] != '\r' && lp[k] != '\n' && k + 1 < sizeof scr->next_url) {
+                                                scr->next_url[k] = lp[k];
                                                 k++;
                                         }
-                                        next_url[k] = '\0';
+                                        scr->next_url[k] = '\0';
                                         break;
                                 }
                         }
                         free(buf);
-                        if (!next_url[0])
+                        if (!scr->next_url[0])
                                 return -1;
-                        snprintf(current_url, sizeof current_url, "%s", next_url);
+                        if (scr->next_url[0] == '/')
+                                snprintf(scr->current_url, sizeof scr->current_url, "%s://%.200s%.1800s",
+                                        use_tls ? "https" : "http", scr->host, scr->next_url);
+                        else
+                                memcpy(scr->current_url, scr->next_url, sizeof scr->current_url);
                         continue;
                 }
 
@@ -308,4 +317,14 @@ static int tls_fetch_url(const char *initial_url, size_t max_bytes, uint8_t **ou
                 return 0;
         }
         return -1;
+}
+
+static int tls_fetch_url(const char *initial_url, size_t max_bytes, uint8_t **out_body, size_t *out_len)
+{
+        TlsUrlScratch *scr = calloc(1, sizeof *scr);
+        if (!scr)
+                return -1;
+        const int rc = tls_fetch_url_impl(scr, initial_url, max_bytes, out_body, out_len);
+        free(scr);
+        return rc;
 }
