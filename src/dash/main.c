@@ -4563,7 +4563,13 @@ static int series_home_row;
 static void series_tick_hero(uint32_t focused_game, bool is_special);
 static void series_draw_hero_bg(void);
 static void series_draw_top_bar(uint32_t active_tab, bool lib_open);
+static void ct_rrect(int32_t x, int32_t y, int32_t w, int32_t h, int32_t r, uint32_t color);
 static void series_draw_bottom_cards(void);
+static void series_rebuild_shelves(void);
+static void series_tick_scroll(void);
+static int32_t series_scroll_offset(void);
+static void series_draw_shelves(void);
+static uint32_t series_shelf_focused_game(void);
 
 static void draw_background(void)
 {
@@ -4702,11 +4708,15 @@ static void draw_status(void)
 static void draw_tab_content(uint32_t tab, uint32_t sel, int32_t scroll, const float *row_grow)
 {
 	if (tab == TAB_GAMES) {
-		if (game_list_count) {
-			const uint32_t fg = (series_home_row == 0) ? game_list[sel] : UINT32_MAX;
-			series_tick_hero(fg, fg == UINT32_MAX || IS_ALL_TILE(fg));
+		series_rebuild_shelves();
+		series_tick_scroll();
+		const uint32_t fg = (series_home_row == 0 && game_list_count) ? game_list[sel]
+			: (series_home_row >= 2) ? series_shelf_focused_game() : UINT32_MAX;
+		series_tick_hero(fg, fg == UINT32_MAX || IS_ALL_TILE(fg));
+		const int32_t home_keep_dy = g_dy;
+		g_dy = home_keep_dy - series_scroll_offset();
+		if (game_list_count)
 			txt(MARGIN_X, 266, 1, 0xCCFFFFFFu, "Continuar jogando");
-		}
 		series_draw_bottom_cards();
 		// The selected tile is drawn last, so it's over its neighbours as it grows.
 		for (uint32_t pos = 0; pos < game_list_count; pos++) {
@@ -4731,6 +4741,8 @@ static void draw_tab_content(uint32_t tab, uint32_t sel, int32_t scroll, const f
 		}
 		if (!game_list_count)
 			txt(MARGIN_X, TOP_Y, 2, COLOR_MUTED, "No games found in Hdd1:\\Content");
+		series_draw_shelves();
+		g_dy = home_keep_dy;
 	} else if (tab == TAB_APPS) {
 		for (uint32_t i = 0; i < app_list_count; i++) {
 			if (i == sel)
@@ -5114,6 +5126,7 @@ static bool detail_cover_custom, detail_art_custom;
 
 // The rows of the details' list.
 enum {
+	DETAIL_PLAY,
 	DETAIL_PICTURE,
 	DETAIL_UNITY,
 	DETAIL_LIVE,
@@ -5142,64 +5155,84 @@ static void refresh_detail_flags(uint32_t game)
 // right, on the grey, the game's cover and what the dashboard knows of it, and what the chosen thing does.
 static void draw_details(uint32_t game)
 {
-	enum { PW = 774, PH = 443, LIST_W = 360, SET_ROW = 49, BANDS = 24, ICON_PX = 27, ROWS = DETAIL_ROWS };
-	static const float TEXT = 0.93f;
+	enum { PW = 860, PH = 472, LIST_W = 368, SET_ROW = 46, ICON_PX = 25, ROWS = DETAIL_ROWS };
+	static const float TEXT = 0.90f;
 	const int32_t DESC_W = PW - LIST_W;
 	const float keep_alpha = g_alpha;
 	const int32_t keep_dy = g_dy;
-	// The screen darkens, and the panel rises a little as it fades in.
 	g_alpha = keep_alpha * detail_e;
-	rect(0, -g_dy, (int32_t)screen_w, (int32_t)screen_h, 0xB8000000);
-	g_dy = keep_dy + (int32_t)((1.0f - detail_e) * 40.0f);
+	rect(0, -g_dy, (int32_t)screen_w, (int32_t)screen_h, 0xCC060910u);
+	g_dy = keep_dy + (int32_t)((1.0f - detail_e) * 36.0f);
 	const int32_t keep_dx = g_dx;
 	g_dx = keep_dx + upick_details_dx;
 	g_alpha *= upick_details_alpha;
-	const int32_t px = ((int32_t)screen_w - PW) / 2, py = ((int32_t)screen_h - PH) / 2 - 10;
-	// The list at the left.
-	rect(px, py, LIST_W, PH, COLOR_ROW_BG);
-	const char *const actions[ROWS] = { "Change cover art", "Choose XboxUnity art", "Use Xbox Live cover", "Change launch art",
-		"Force download cover", "Use the default art", "Delete from the console",
-		is_hidden(game) ? "Show on the main grid" : "Hide from the main grid",
-		is_app(game) ? "Move to games" : "Move to apps" };
-	static const int action_icons[ROWS] = { ICON_IMAGE, ICON_ALBUMS, ICON_IMAGE, ICON_IMAGE, ICON_ALBUMS, ICON_HOME, ICON_TRASH,
-		ICON_HIDE, ICON_GRID };
+	const int32_t px = ((int32_t)screen_w - PW) / 2, py = ((int32_t)screen_h - PH) / 2 - 8;
+
+	ct_rrect(px - 2, py - 2, PW + 4, PH + 4, 16, mix_color(accent_color, 0x44FFFFFFu, 0.35f));
+	ct_rrect(px, py, PW, PH, 14, 0xF4141A24u);
+	rect(px + LIST_W, py + 12, 1, PH - 24, 0x26FFFFFFu);
+
+	const char *const actions[ROWS] = {
+		"Jogar agora",
+		"Trocar capa",
+		"Escolher arte XboxUnity",
+		"Usar capa Xbox Live",
+		"Trocar arte de abertura",
+		"Baixar arte novamente",
+		"Usar arte padrao",
+		"Excluir do console",
+		is_hidden(game) ? "Mostrar na grade principal" : "Ocultar da grade principal",
+		is_app(game) ? "Mover para jogos" : "Mover para aplicativos"
+	};
+	static const int action_icons[ROWS] = {
+		ICON_PLAY, ICON_IMAGE, ICON_ALBUMS, ICON_IMAGE, ICON_IMAGE,
+		ICON_ALBUMS, ICON_HOME, ICON_TRASH, ICON_HIDE, ICON_GRID
+	};
 	for (int i = 0; i < ROWS; i++) {
-		const int32_t y = py + i * SET_ROW;
+		const int32_t y = py + 6 + i * SET_ROW;
 		const bool on = i == detail_sel;
-		const uint32_t ink = on ? 0xFFFFFFFF : theme.row_text;
-		rect(px, y, LIST_W, SET_ROW - 1, on ? accent_dark() : COLOR_ROW_BG);
-		rect(px, y + SET_ROW - 1, LIST_W, 1, theme.row_line);
-		icon_draw(action_icons[i], px + 18, y + (SET_ROW - ICON_PX) / 2, ICON_PX, ICON_PX, ink);
-		txt_scaled(px + 18 + ICON_PX + 14, y + 32, FONT_MEDIUM, TEXT, ink, actions[i]);
+		const uint32_t ink = on ? 0xFFFFFFFFu : (i == DETAIL_PLAY ? accent_color : 0xDDE2E8F0u);
+		if (on) {
+			ct_rrect(px + 10, y + 2, LIST_W - 20, SET_ROW - 4, 9, accent_color);
+			if (i != DETAIL_PLAY)
+				ct_rrect(px + 13, y + 5, LIST_W - 26, SET_ROW - 10, 7, 0xEB1A2434u);
+		}
+		icon_draw(action_icons[i], px + 24, y + (SET_ROW - ICON_PX) / 2, ICON_PX, ICON_PX, ink);
+		txt_scaled(px + 24 + ICON_PX + 12, y + 30, FONT_MEDIUM, TEXT, ink, actions[i]);
 		if (i == DETAIL_DOWNLOAD && force_state == 1) {
-			// Dots after the name while it downloads, one, two, three and round again.
 			struct timespec now;
 			clock_gettime(CLOCK_MONOTONIC, &now);
 			const int phase = (int)(((int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000) / 350 % 3);
-			txt_scaled(px + 18 + ICON_PX + 14 + font_width_scaled(FONT_MEDIUM, TEXT, actions[i]) + 8, y + 32, FONT_MEDIUM, TEXT, ink,
+			txt_scaled(px + 24 + ICON_PX + 12 + font_width_scaled(FONT_MEDIUM, TEXT, actions[i]) + 8, y + 30, FONT_MEDIUM, TEXT, ink,
 				phase == 0 ? "..." : phase == 1 ? ".." : ".");
 		}
 	}
-	// The grey panel at the right.
+
 	const int32_t rx = px + LIST_W;
-	for (int b = 0; b < BANDS; b++) {
-		const int32_t ya = py + PH * b / BANDS, yb = py + PH * (b + 1) / BANDS;
-		rect(rx, ya, DESC_W, yb - ya, mix_color(theme.desc_top, theme.desc_bottom, (float)b / (BANDS - 1)));
-	}
-	const int32_t tx = rx + 25;
-	// The whole name, on as many lines as it takes; the rest moves down under a long one.
+	const int32_t tx = rx + 26;
 	text_zoom = TEXT;
-	const int32_t name_end = draw_wrapped(tx, py + 20, DESC_W - 50, 2, 0xFFFFFFFF, games[game].name, 28);
+	const int32_t name_end = draw_wrapped(tx, py + 20, DESC_W - 52, 2, 0xFFFFFFFFu, games[game].name, 28);
 	text_zoom = 1.0f;
-	// The cover, in a frame and as big as the panel lets it be, and under it how much room the game takes, how long it has been
-	// played and when it was last.
+
+	const char *fmt_label = (games[game].content_type == 0x000D0000u || (!games[game].folder && (games[game].title_id >> 16) == 0x5841u))
+		? "Arcade XBLA" : (games[game].folder ? "Pasta XEX" : "Xbox 360 GOD");
+	char badge_tid[24];
+	snprintf(badge_tid, sizeof badge_tid, "ID %08X", (unsigned)games[game].title_id);
+	const int32_t by = name_end + 8;
+	const int32_t bw1 = text_width(FONT_SMALL, fmt_label) + 18;
+	const int32_t bw2 = text_width(FONT_SMALL, badge_tid) + 18;
+	ct_rrect(tx, by, bw1, 22, 6, accent_color);
+	txt(tx + 9, by + 1, 1, 0xFFFFFFFFu, fmt_label);
+	ct_rrect(tx + bw1 + 8, by, bw2, 22, 6, 0x33FFFFFFu);
+	txt(tx + bw1 + 17, by + 1, 1, 0xDDE6ECF4u, badge_tid);
+
 	enum { FACTS = 3, FACT_STEP = 26 };
-	const int32_t cy = name_end + 12 > py + 65 ? name_end + 12 : py + 65;
-	int32_t ch = py + PH - 22 - FACTS * FACT_STEP - 12 - cy;
-	if (ch > 280)
-		ch = 280;
+	const int32_t cy = by + 32;
+	int32_t ch = py + PH - 26 - FACTS * FACT_STEP - 12 - cy;
+	if (ch > 248) ch = 248;
+	if (ch < 120) ch = 120;
 	const int32_t cw = ch * 845 / 1000, cx = tx;
-	rect(cx - 2, cy - 2, cw + 4, ch + 4, accent_color);
+	ct_rrect(cx - 2, cy - 2, cw + 4, ch + 4, 8, accent_color);
 	rect(cx, cy, cw, ch, COLOR_BG);
 	if (cover_state[game] == 1) {
 		if (big_ready && (int)game == big_game)
@@ -5214,35 +5247,32 @@ static void draw_details(uint32_t game)
 		snprintf(facts[2], sizeof facts[2], "...");
 	const PlayStat *const played = play_find(games[game].title_id, false);
 	if (!played || played->seconds < 60)
-		snprintf(facts[0], sizeof facts[0], "%s", played ? "Under a minute" : "Not yet");
+		snprintf(facts[0], sizeof facts[0], "%s", played ? "Menos de 1 min" : "Ainda nao jogado");
 	else if (played->seconds < 3600)
-		snprintf(facts[0], sizeof facts[0], "%u minutes", (unsigned)(played->seconds / 60));
+		snprintf(facts[0], sizeof facts[0], "%u minutos", (unsigned)(played->seconds / 60));
 	else
-		snprintf(facts[0], sizeof facts[0], "%.1f hours", (double)played->seconds / 3600.0);
+		snprintf(facts[0], sizeof facts[0], "%.1f horas", (double)played->seconds / 3600.0);
 	if (played && played->last) {
-		static const char *const months[12] = { "January", "February", "March", "April", "May", "June", "July", "August", "September",
-			"October", "November", "December" };
+		static const char *const months[12] = { "Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez" };
 		const time_t when = (time_t)played->last;
 		const struct tm *const date = localtime(&when);
 		if (date)
-			snprintf(facts[1], sizeof facts[1], "%s %d, %d", months[date->tm_mon % 12], date->tm_mday, date->tm_year + 1900);
+			snprintf(facts[1], sizeof facts[1], "%d %s %d", date->tm_mday, months[date->tm_mon % 12], date->tm_year + 1900);
 		else
-			snprintf(facts[1], sizeof facts[1], "Not yet");
+			snprintf(facts[1], sizeof facts[1], "Nunca");
 	} else {
-		snprintf(facts[1], sizeof facts[1], "Not yet");
+		snprintf(facts[1], sizeof facts[1], "Nunca");
 	}
-	static const char *const fact_labels[FACTS] = { "Played", "Last launched", "Size" };
+	static const char *const fact_labels[FACTS] = { "Tempo jogado", "Ultimo acesso", "Tamanho" };
 	for (int i = 0; i < FACTS; i++) {
-		const int32_t line_y = cy + ch + 12 + i * FACT_STEP + 18;
-		txt_scaled(tx, line_y, FONT_SMALL, TEXT, mix_color(0xFFFFFFFF, theme.desc_bottom, 0.45f), fact_labels[i]);
-		txt_scaled(tx + 130, line_y, FONT_SMALL, TEXT, 0xFFFFFFFF, facts[i]);
+		const int32_t line_y = cy + ch + 14 + i * FACT_STEP + 16;
+		txt_scaled(tx, line_y, FONT_SMALL, TEXT, COLOR_MUTED, fact_labels[i]);
+		txt_scaled(tx + 142, line_y, FONT_SMALL, TEXT, 0xFFFFFFFFu, facts[i]);
 	}
-	// How the download of the art went, if that's the one chosen.
 	if (detail_sel == DETAIL_DOWNLOAD && force_state != 1 && force_note[0])
-		txt_scaled(tx, py + PH - 14, FONT_SMALL, TEXT, 0xFFE8ECEC, force_note);
-	// What the buttons do, under the panel's left corner.
+		txt_scaled(tx, py + PH - 14, FONT_SMALL, TEXT, 0xFFE8ECECu, force_note);
 	if (detail_e > 0.5f && !upick_hinting) {
-		static const Hint hints[] = { { ICON_A, false, "Select" }, { ICON_B, false, "Back" } };
+		static const Hint hints[] = { { ICON_A, false, "Selecionar" }, { ICON_B, false, "Voltar" } };
 		hints_show_under(hints, 2, px, py + PH);
 	}
 	g_dx = keep_dx;
@@ -9551,7 +9581,7 @@ settings_sub_step();
 			fire_left = fire_right = fire_up = fire_down = a_pressed = false;
 			if (--press_wait == 0)
 				a_pressed = true;
-		} else if (a_pressed && !in_app && !details && !series_drawer_open && !(tab == TAB_GAMES && !library && series_home_row == 1) && flyout < 0 && launch_fade < 0) {
+		} else if (a_pressed && !in_app && !details && !series_drawer_open && !(tab == TAB_GAMES && !library && series_home_row >= 1) && flyout < 0 && launch_fade < 0) {
 			press_tile = press_setting = -1;
 			if (library && lib_count)
 				press_tile = (int)lib_list[lib_sel];
@@ -9641,24 +9671,55 @@ settings_sub_step();
 				fire_down = false;
 				sfx_play(SFX_LIST);
 			} else if (series_home_row == 1) {
-				if (fire_up) {
-					series_home_row = 0;
-					sfx_play(SFX_LIST);
-				} else if (fire_left && series_card_sel > 0) {
-					series_card_sel--;
-					sfx_play(SFX_LIST);
-				} else if (fire_right && series_card_sel < 3) {
-					series_card_sel++;
-					sfx_play(SFX_LIST);
-				} else if (a_pressed) {
-					sfx_play(SFX_SELECT);
-					if (series_card_sel == 0) { flyout = 3; fly_sel = 0; }
-					else if (series_card_sel == 1) { press_tile = FILES_TILE; press_frame = 0; press_wait = 1; }
-					else if (series_card_sel == 2) { flyout = 5; fly_sel = 0; }
-					else if (series_card_sel == 3) { library = true; lib_sel = 0; lib_scroll = 0; }
+					if (fire_up) {
+						series_home_row = 0;
+						sfx_play(SFX_LIST);
+					} else if (fire_down && series_shelf_count > 0) {
+						series_home_row = 2;
+						sfx_play(SFX_LIST);
+					} else if (fire_left && series_card_sel > 0) {
+						series_card_sel--;
+						sfx_play(SFX_LIST);
+					} else if (fire_right && series_card_sel < 3) {
+						series_card_sel++;
+						sfx_play(SFX_LIST);
+					} else if (a_pressed) {
+						sfx_play(SFX_SELECT);
+						if (series_card_sel == 0) { flyout = 3; fly_sel = 0; }
+						else if (series_card_sel == 1) { press_tile = FILES_TILE; press_frame = 0; press_wait = 1; }
+						else if (series_card_sel == 2) { flyout = 5; fly_sel = 0; }
+						else if (series_card_sel == 3) { library = true; lib_sel = 0; lib_scroll = 0; series_home_row = 0; }
+					}
+					fire_left = fire_right = fire_up = fire_down = a_pressed = false;
+				} else if (series_home_row >= 2) {
+					const int sidx = series_home_row - 2;
+					if (fire_up) {
+						series_home_row = (sidx > 0) ? (series_home_row - 1) : 1;
+						sfx_play(SFX_LIST);
+					} else if (fire_down && sidx + 1 < series_shelf_count) {
+						series_home_row++;
+						sfx_play(SFX_LIST);
+					} else if (fire_left && sidx >= 0 && sidx < series_shelf_count && series_shelf_sel[sidx] > 0) {
+						series_shelf_sel[sidx]--;
+						sfx_play(SFX_LIST);
+					} else if (fire_right && sidx >= 0 && sidx < series_shelf_count && series_shelf_sel[sidx] + 1 < (int)series_shelves[sidx].count) {
+						series_shelf_sel[sidx]++;
+						sfx_play(SFX_LIST);
+					} else if (((pad->buttons & INPUT_GAMEPAD_B) != 0) && !b_was) {
+						series_home_row = 0;
+						sfx_play(SFX_BACK);
+					} else if (a_pressed) {
+						const uint32_t sg = series_shelf_focused_game();
+						if (sg < game_count && !install_busy()) {
+							launch_game = sg;
+							launch_fade = 0;
+							art_start = -1;
+							bg_begin(launch_game);
+							sfx_play(SFX_LAUNCH);
+						}
+					}
+					fire_left = fire_right = fire_up = fire_down = a_pressed = false;
 				}
-				fire_left = fire_right = fire_up = fire_down = a_pressed = false;
-			}
 		}
 		const bool b_now = pad->buttons & INPUT_GAMEPAD_B;
 		const bool b_edge = !drawer_consumed && b_now && !b_was;
@@ -9682,7 +9743,17 @@ settings_sub_step();
 					sfx_play(SFX_LIST);
 				}
 				if (a_pressed) {
-					if (detail_sel == DETAIL_UNITY) {
+					if (detail_sel == DETAIL_PLAY) {
+						if (!install_busy()) {
+							details = false;
+							library = false;
+							launch_game = detail_game;
+							launch_fade = 0;
+							art_start = -1;
+							bg_begin(launch_game);
+							sfx_play(SFX_LAUNCH);
+						}
+					} else if (detail_sel == DETAIL_UNITY) {
 						// (0, for a title XboxUnity can't be asked about, shows that it has none.)
 						if (upick_open(unity_wanted(&games[detail_game]) ? games[detail_game].title_id : 0))
 							sfx_play(SFX_OPEN);
@@ -9730,13 +9801,13 @@ settings_sub_step();
 			!(library && (lib_list[lib_sel] == MINIGAMES_TILE || lib_list[lib_sel] == INSTALLER_TILE || lib_list[lib_sel] == FILES_TILE ||
 				lib_list[lib_sel] == TORRENT_TILE || lib_list[lib_sel] == MEDIA_TILE)) &&
 			!(!library && tab == TAB_APPS && (app_list[selected[tab]] == FILES_TILE || app_list[selected[tab]] == TORRENT_TILE || app_list[selected[tab]] == MEDIA_TILE)) &&
-			!(!library && tab == TAB_GAMES && game_list[selected[tab]] == ALL_TILE) &&
+			!(!library && tab == TAB_GAMES && series_home_row == 1) && !(!library && tab == TAB_GAMES && series_home_row == 0 && game_list[selected[tab]] == ALL_TILE) &&
 		!(!library && tab == TAB_APPS && (app_list[selected[tab]] == INSTALLER_TILE || app_list[selected[tab]] == INSTALLER2_TILE || app_list[selected[tab]] == ALL_APPS_TILE))) {
 			details = true;
 			detail_sel = 0;
 			if (force_state != 1)
 				force_note[0] = 0;
-			detail_game = library ? lib_list[lib_sel] : tab == TAB_GAMES ? game_list[selected[tab]] : app_list[selected[tab]];
+			detail_game = library ? lib_list[lib_sel] : tab == TAB_GAMES ? (series_home_row >= 2 ? series_shelf_focused_game() : game_list[selected[tab]]) : app_list[selected[tab]];
 			refresh_detail_flags(detail_game);
 			size_begin(detail_game);
 			sfx_play(SFX_OPEN);

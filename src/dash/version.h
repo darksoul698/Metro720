@@ -1,2 +1,2 @@
 #pragma once
-#define METRO720_VERSION "v0.2.0"
+#define METRO720_VERSION "v0.2.1"

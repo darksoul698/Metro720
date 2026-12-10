@@ -122,33 +122,14 @@ static void series_draw_hero_bg(void)
         }
 }
 
-static int series_cpu_c = 0;
-static int series_gpu_c = 0;
-static uint32_t series_temp_tick = 0;
-
-static void series_poll_temps(void)
-{
-        if (series_temp_tick++ % 120u != 0u)
-                return;
-        HANDLE kernel = 0;
-        void *addr = NULL;
-        if (NT_SUCCESS(XexGetModuleHandle("xboxkrnl.exe", &kernel)) && kernel &&
-            NT_SUCCESS(XexGetProcedureAddress(kernel, 0x29, &addr)) && addr) {
-                typedef void (*SmcFn)(uint8_t *, uint8_t *);
-                uint8_t tx[16] = { 0x07 };
-                uint8_t rx[16] = { 0 };
-                ((SmcFn)addr)(tx, rx);
-                const int cpu = (int)rx[2];
-                const int gpu = (int)rx[4];
-                if (cpu >= 15 && cpu <= 115)
-                        series_cpu_c = cpu;
-                if (gpu >= 15 && gpu <= 115)
-                        series_gpu_c = gpu;
-        }
-}
+static float series_scroll_y = 0.0f;
 
 static void series_draw_top_bar(uint32_t active_tab, bool lib_open)
 {
+        if (active_tab == TAB_GAMES && !lib_open && series_scroll_y > 4.0f) {
+                const uint32_t a = series_scroll_y > 80.0f ? 210u : (uint32_t)(series_scroll_y * 2.6f);
+                rect(0, 0, (int32_t)screen_w, 96, (a << 24) | 0x000A0E16u);
+        }
         char gamer[32] = "Jogador";
         if (XamUserGetSigninState(0) != 0)
                 (void)XamUserGetName(0, gamer, sizeof gamer);
@@ -174,14 +155,9 @@ static void series_draw_top_bar(uint32_t active_tab, bool lib_open)
                         ct_rrect(ix + 4, 70, 22, 4, 2, accent_color);
         }
 
-        /* Telemetria discreta abaixo do relogio (SMC CPU/GPU + modo de video) */
-        series_poll_temps();
-        char hw_line[64];
-        if (series_cpu_c > 0 && series_gpu_c > 0)
-                snprintf(hw_line, sizeof hw_line, "CPU %d\xC2\xB0" "C  GPU %d\xC2\xB0" "C  %s",
-                         series_cpu_c, series_gpu_c, (fb_w == 1920) ? "1080p" : "720p");
-        else
-                snprintf(hw_line, sizeof hw_line, "%ux%u", (unsigned)fb_w, (unsigned)fb_h);
+        /* Modo de video discreto abaixo do relogio (sem chamadas SMC no render) */
+        char hw_line[32];
+        snprintf(hw_line, sizeof hw_line, "%s (%ux%u)", (fb_w == 1920) ? "1080p" : "720p", (unsigned)fb_w, (unsigned)fb_h);
         txt((int32_t)screen_w - MARGIN_X - text_width(FONT_SMALL, hw_line), 76, 1, COLOR_MUTED, hw_line);
 
         /* Toast de status OTA no topo se disparado com o menu lateral fechado */
@@ -318,4 +294,152 @@ static void series_draw_drawer(void)
                 txt(x + 24, y + h - 59, 1, 0xFFFFFFFFu, ota_status_msg);
         }
         txt(x + 22, y + h - 30, 1, COLOR_MUTED, "A Selecionar    Back / B Fechar");
+}
+
+
+/* ---- Fase 2.2: Prateleiras verticais por categoria na Home ---- */
+enum {
+        SERIES_MAX_SHELVES = 4,
+        SERIES_SHELF_Y0 = 696,
+        SERIES_SHELF_STEP = 266,
+        SERIES_TILE_W = 166,
+        SERIES_TILE_H = 198,
+        SERIES_TILE_GAP = 18
+};
+
+typedef struct {
+        const char *title;
+        uint32_t items[MAX_GAMES];
+        uint32_t count;
+} SeriesShelf;
+
+static SeriesShelf series_shelves[SERIES_MAX_SHELVES];
+static int series_shelf_count = 0;
+static int series_shelf_sel[SERIES_MAX_SHELVES];
+static float series_shelf_scroll_x[SERIES_MAX_SHELVES];
+
+static void series_add_shelf(const char *title, const uint32_t *items, uint32_t count)
+{
+        if (count == 0 || series_shelf_count >= SERIES_MAX_SHELVES)
+                return;
+        SeriesShelf *sh = &series_shelves[series_shelf_count];
+        sh->title = title;
+        sh->count = count > MAX_GAMES ? MAX_GAMES : count;
+        memcpy(sh->items, items, sh->count * sizeof(uint32_t));
+        if (series_shelf_sel[series_shelf_count] >= (int)sh->count)
+                series_shelf_sel[series_shelf_count] = (int)sh->count - 1;
+        if (series_shelf_sel[series_shelf_count] < 0)
+                series_shelf_sel[series_shelf_count] = 0;
+        series_shelf_count++;
+}
+
+static void series_rebuild_shelves(void)
+{
+        static uint32_t last_all = UINT32_MAX;
+        static uint32_t last_gc = UINT32_MAX;
+        if (last_all == all_count && last_gc == game_count)
+                return;
+        last_all = all_count;
+        last_gc = game_count;
+
+        uint32_t retail[MAX_GAMES], xbla[MAX_GAMES], folder[MAX_GAMES];
+        uint32_t n_retail = 0, n_xbla = 0, n_folder = 0;
+        for (uint32_t i = 0; i < all_count; i++) {
+                const uint32_t g = all_list[i];
+                if (g >= game_count || is_hidden(g))
+                        continue;
+                const bool is_xbla = (games[g].content_type == 0x000D0000u) ||
+                                     (!games[g].folder && (games[g].title_id >> 16) == 0x5841u);
+                if (is_xbla)
+                        xbla[n_xbla++] = g;
+                else if (games[g].folder)
+                        folder[n_folder++] = g;
+                else
+                        retail[n_retail++] = g;
+        }
+        series_shelf_count = 0;
+        series_add_shelf("Xbox 360", retail, n_retail);
+        series_add_shelf("Arcade / XBLA", xbla, n_xbla);
+        series_add_shelf("Pastas e Homebrew", folder, n_folder);
+        if (series_home_row >= 2 && series_home_row - 2 >= series_shelf_count)
+                series_home_row = series_shelf_count > 0 ? (1 + series_shelf_count) : 1;
+}
+
+static uint32_t series_shelf_focused_game(void)
+{
+        if (series_home_row < 2)
+                return UINT32_MAX;
+        const int s = series_home_row - 2;
+        if (s < 0 || s >= series_shelf_count || series_shelves[s].count == 0)
+                return UINT32_MAX;
+        int idx = series_shelf_sel[s];
+        if (idx < 0) idx = 0;
+        if (idx >= (int)series_shelves[s].count) idx = (int)series_shelves[s].count - 1;
+        return series_shelves[s].items[idx];
+}
+
+static void series_tick_scroll(void)
+{
+        float target = 0.0f;
+        if (series_home_row >= 2 && series_shelf_count > 0) {
+                const int s = series_home_row - 2;
+                target = (float)(SERIES_SHELF_Y0 + s * SERIES_SHELF_STEP - 270);
+        }
+        series_scroll_y += (target - series_scroll_y) * 0.22f;
+        if (target == 0.0f && series_scroll_y < 0.5f)
+                series_scroll_y = 0.0f;
+}
+
+static int32_t series_scroll_offset(void)
+{
+        return (int32_t)(series_scroll_y + 0.5f);
+}
+
+static void series_draw_shelves(void)
+{
+        const int32_t stride = SERIES_TILE_W + SERIES_TILE_GAP;
+        const int32_t view_w = (int32_t)screen_w - 2 * MARGIN_X;
+        for (int s = 0; s < series_shelf_count; s++) {
+                const SeriesShelf *sh = &series_shelves[s];
+                const int32_t sy = SERIES_SHELF_Y0 + s * SERIES_SHELF_STEP;
+                const int32_t screen_y = sy + g_dy;
+                if (screen_y + SERIES_SHELF_STEP < 60 || screen_y > (int32_t)screen_h + 20)
+                        continue;
+
+                const bool row_active = (series_home_row == s + 2);
+                const int sel = series_shelf_sel[s];
+                const int32_t total_w = (int32_t)sh->count * stride - SERIES_TILE_GAP;
+                float max_sx = (float)(total_w - view_w);
+                if (max_sx < 0.0f) max_sx = 0.0f;
+                float target_sx = (float)(sel * stride - view_w / 3);
+                if (target_sx < 0.0f) target_sx = 0.0f;
+                if (target_sx > max_sx) target_sx = max_sx;
+                series_shelf_scroll_x[s] += (target_sx - series_shelf_scroll_x[s]) * 0.22f;
+                const int32_t sx = (int32_t)(series_shelf_scroll_x[s] + 0.5f);
+
+                /* Cabecalho da prateleira + contador */
+                txt(MARGIN_X, sy, 1, row_active ? 0xFFFFFFFFu : 0xCCFFFFFFu, sh->title);
+                char cnt_buf[16];
+                snprintf(cnt_buf, sizeof cnt_buf, "%u", (unsigned)sh->count);
+                const int32_t badge_x = MARGIN_X + text_width(FONT_SMALL, sh->title) + 12;
+                const int32_t badge_w = text_width(FONT_SMALL, cnt_buf) + 16;
+                ct_rrect(badge_x, sy + 2, badge_w, 20, 6, row_active ? accent_color : 0x55FFFFFFu);
+                txt(badge_x + 8, sy, 1, row_active ? 0xFFFFFFFFu : 0xDDE0E8F0u, cnt_buf);
+
+                const int32_t ty = sy + 32;
+                for (uint32_t i = 0; i < sh->count; i++) {
+                        if (row_active && (int)i == sel)
+                                continue;
+                        const int32_t tx = MARGIN_X + (int32_t)i * stride - sx;
+                        if (tx + SERIES_TILE_W < -20 || tx > (int32_t)screen_w + 20)
+                                continue;
+                        const uint32_t g = sh->items[i];
+                        draw_tile(g, tx, ty, SERIES_TILE_W, SERIES_TILE_H, 0.0f, false, false);
+                }
+                if (row_active && sel >= 0 && sel < (int)sh->count) {
+                        const int32_t tx = MARGIN_X + sel * stride - sx;
+                        const uint32_t g = sh->items[sel];
+                        draw_tile(g, tx, ty, SERIES_TILE_W, SERIES_TILE_H, 1.0f, true, false);
+                }
+        }
 }
