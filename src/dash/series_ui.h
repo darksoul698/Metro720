@@ -407,7 +407,7 @@ static void series_tick_scroll(void)
         float target = 0.0f;
         if (series_home_row >= 2 && series_shelf_count > 0) {
                 const int s = series_home_row - 2;
-                target = (float)(SERIES_SHELF_Y0 + s * SERIES_SHELF_STEP - 270);
+                target = (float)(SERIES_SHELF_Y0 + s * SERIES_SHELF_STEP - 118);
         }
         series_scroll_y += (target - series_scroll_y) * 0.22f;
         if (target == 0.0f && series_scroll_y < 0.5f)

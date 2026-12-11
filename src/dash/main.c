@@ -2815,10 +2815,10 @@ static void *bg_thread(void *argument)
 						float wy[4];
 						{
 							const float t2 = ty * ty, t3 = t2 * ty;
-							wy[0] = -0.5f * t3 + t2 - 0.5f * ty;
-							wy[1] =  1.5f * t3 - 2.5f * t2 + 1.0f;
-							wy[2] = -1.5f * t3 + 2.0f * t2 + 0.5f * ty;
-							wy[3] =  0.5f * t3 - 0.5f * t2;
+							wy[0] = (-7.0f * t3 + 15.0f * t2 - 9.0f * ty + 1.0f) / 18.0f;
+							wy[1] = ( 21.0f * t3 - 36.0f * t2 + 16.0f) / 18.0f;
+							wy[2] = (-21.0f * t3 + 27.0f * t2 + 9.0f * ty + 1.0f) / 18.0f;
+							wy[3] = (  7.0f * t3 -  6.0f * t2) / 18.0f;
 						}
 						for (int x = 0; x < BG_W; x++) {
 							const float sxf = off_x + ((float)x + 0.5f) / scale - 0.5f;
@@ -2827,10 +2827,10 @@ static void *bg_thread(void *argument)
 							float wx[4];
 							{
 								const float t2 = tx * tx, t3 = t2 * tx;
-								wx[0] = -0.5f * t3 + t2 - 0.5f * tx;
-								wx[1] =  1.5f * t3 - 2.5f * t2 + 1.0f;
-								wx[2] = -1.5f * t3 + 2.0f * t2 + 0.5f * tx;
-								wx[3] =  0.5f * t3 - 0.5f * t2;
+								wx[0] = (-7.0f * t3 + 15.0f * t2 - 9.0f * tx + 1.0f) / 18.0f;
+								wx[1] = ( 21.0f * t3 - 36.0f * t2 + 16.0f) / 18.0f;
+								wx[2] = (-21.0f * t3 + 27.0f * t2 + 9.0f * tx + 1.0f) / 18.0f;
+								wx[3] = (  7.0f * t3 -  6.0f * t2) / 18.0f;
 							}
 							float acc[3] = { 0.0f, 0.0f, 0.0f };
 							for (int j = -1; j <= 2; j++) {
@@ -2854,32 +2854,6 @@ static void *bg_thread(void *argument)
 						}
 					}
 				}
-					/* Passe de nitidez (unsharp mask) fora da thread de renderizacao */
-					uint32_t *sharp = malloc((size_t)BG_W * BG_H * sizeof(uint32_t));
-					if (sharp) {
-						memcpy(sharp, out, (size_t)BG_W * sizeof(uint32_t));
-						memcpy(sharp + (size_t)(BG_H - 1) * BG_W, out + (size_t)(BG_H - 1) * BG_W, (size_t)BG_W * sizeof(uint32_t));
-						for (int y = 1; y < BG_H - 1; y++) {
-							sharp[(size_t)y * BG_W] = out[(size_t)y * BG_W];
-							sharp[(size_t)y * BG_W + (BG_W - 1)] = out[(size_t)y * BG_W + (BG_W - 1)];
-							for (int x = 1; x < BG_W - 1; x++) {
-								const uint32_t c  = out[(size_t)y * BG_W + (size_t)x];
-								const uint32_t u  = out[(size_t)(y - 1) * BG_W + (size_t)x];
-								const uint32_t d  = out[(size_t)(y + 1) * BG_W + (size_t)x];
-								const uint32_t l  = out[(size_t)y * BG_W + (size_t)(x - 1)];
-								const uint32_t ri = out[(size_t)y * BG_W + (size_t)(x + 1)];
-								int sr = ((int)((c >> 16) & 0xFF) * 6 - (int)(((u >> 16) & 0xFF) + ((d >> 16) & 0xFF) + ((l >> 16) & 0xFF) + ((ri >> 16) & 0xFF))) / 2;
-								int sg = ((int)((c >> 8)  & 0xFF) * 6 - (int)(((u >> 8)  & 0xFF) + ((d >> 8)  & 0xFF) + ((l >> 8)  & 0xFF) + ((ri >> 8)  & 0xFF))) / 2;
-								int sb = ((int)(c & 0xFF) * 6 - (int)((u & 0xFF) + (d & 0xFF) + (l & 0xFF) + (ri & 0xFF))) / 2;
-								sr = sr < 0 ? 0 : sr > 255 ? 255 : sr;
-								sg = sg < 0 ? 0 : sg > 255 ? 255 : sg;
-								sb = sb < 0 ? 0 : sb > 255 ? 255 : sb;
-								sharp[(size_t)y * BG_W + (size_t)x] = 0xFF000000u | (uint32_t)sr << 16 | (uint32_t)sg << 8 | (uint32_t)sb;
-							}
-						}
-						free(out);
-						out = sharp;
-					}
 				stbi_image_free(rgba);
 				}
 				if (out) {
@@ -3049,8 +3023,8 @@ static void set_scissor_logical(int32_t x, int32_t y, int32_t w, int32_t h)
 	}
 	const uint32_t sx = (uint32_t)((int64_t)x * (int64_t)fb_w / (int64_t)screen_w);
 	const uint32_t sy = (uint32_t)((int64_t)y * (int64_t)fb_h / (int64_t)screen_h);
-	uint32_t ex = (uint32_t)(((int64_t)(x + w) * (int64_t)fb_w + (int64_t)screen_w - 1) / (int64_t)screen_w);
-	uint32_t ey = (uint32_t)(((int64_t)(y + h) * (int64_t)fb_h + (int64_t)screen_h - 1) / (int64_t)screen_h);
+	uint32_t ex = (uint32_t)(((int64_t)(x + w) * (int64_t)fb_w) / (int64_t)screen_w);
+	uint32_t ey = (uint32_t)(((int64_t)(y + h) * (int64_t)fb_h) / (int64_t)screen_h);
 	if (ex > fb_w) ex = fb_w;
 	if (ey > fb_h) ey = fb_h;
 	xsdk_gpu_set_scissor(sx, sy, ex > sx ? ex - sx : 0, ey > sy ? ey - sy : 0);
@@ -8576,16 +8550,16 @@ static void ct_circle(int32_t cx, int32_t cy, int32_t r, uint32_t color)
 
 static void ct_rrect(int32_t x, int32_t y, int32_t w, int32_t h, int32_t r, uint32_t color)
 {
-	for (int32_t row = 0; row < h; row++) {
-		int32_t inset = 0;
-		if (row < r) {
-			const float t = (float)(r - row) / (float)r;
-			inset = r - (int32_t)((float)r * sqrtf(1.0f - t * t) + 0.5f);
-		} else if (row >= h - r) {
-			const float t = (float)(row - (h - r) + 1) / (float)r;
-			inset = r - (int32_t)((float)r * sqrtf(1.0f - t * t) + 0.5f);
-		}
+	if (r < 0) r = 0;
+	if (r * 2 > h) r = h / 2;
+	if (r * 2 > w) r = w / 2;
+	if (h > 2 * r)
+		rect(x, y + r, w, h - 2 * r, color);
+	for (int32_t row = 0; row < r; row++) {
+		const float t = (float)(r - row) / (float)r;
+		const int32_t inset = r - (int32_t)((float)r * sqrtf(1.0f - t * t) + 0.5f);
 		rect(x + inset, y + row, w - 2 * inset, 1, color);
+		rect(x + inset, y + h - 1 - row, w - 2 * inset, 1, color);
 	}
 }
 
