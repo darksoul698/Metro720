@@ -2305,7 +2305,7 @@ static bool init_quad(void)
 
 // The featured tile is twice the size of the art, so its cover is scaled up once, with a cubic filter and a touch of
 // sharpening, into a texture of its own: better than the GPU's linear filter stretching the small one.
-enum { BIGTEX_W = 448, BIGTEX_H = 544 };
+enum { BIGTEX_W = 448, BIGTEX_H = 608 };
 static int big_game = -1;
 static bool big_ready;
 static XsdkTexture big_texture;
@@ -2854,6 +2854,32 @@ static void *bg_thread(void *argument)
 						}
 					}
 				}
+					/* Passe de nitidez (unsharp mask) fora da thread de renderizacao */
+					uint32_t *sharp = malloc((size_t)BG_W * BG_H * sizeof(uint32_t));
+					if (sharp) {
+						memcpy(sharp, out, (size_t)BG_W * sizeof(uint32_t));
+						memcpy(sharp + (size_t)(BG_H - 1) * BG_W, out + (size_t)(BG_H - 1) * BG_W, (size_t)BG_W * sizeof(uint32_t));
+						for (int y = 1; y < BG_H - 1; y++) {
+							sharp[(size_t)y * BG_W] = out[(size_t)y * BG_W];
+							sharp[(size_t)y * BG_W + (BG_W - 1)] = out[(size_t)y * BG_W + (BG_W - 1)];
+							for (int x = 1; x < BG_W - 1; x++) {
+								const uint32_t c  = out[(size_t)y * BG_W + (size_t)x];
+								const uint32_t u  = out[(size_t)(y - 1) * BG_W + (size_t)x];
+								const uint32_t d  = out[(size_t)(y + 1) * BG_W + (size_t)x];
+								const uint32_t l  = out[(size_t)y * BG_W + (size_t)(x - 1)];
+								const uint32_t ri = out[(size_t)y * BG_W + (size_t)(x + 1)];
+								int sr = ((int)((c >> 16) & 0xFF) * 6 - (int)(((u >> 16) & 0xFF) + ((d >> 16) & 0xFF) + ((l >> 16) & 0xFF) + ((ri >> 16) & 0xFF))) / 2;
+								int sg = ((int)((c >> 8)  & 0xFF) * 6 - (int)(((u >> 8)  & 0xFF) + ((d >> 8)  & 0xFF) + ((l >> 8)  & 0xFF) + ((ri >> 8)  & 0xFF))) / 2;
+								int sb = ((int)(c & 0xFF) * 6 - (int)((u & 0xFF) + (d & 0xFF) + (l & 0xFF) + (ri & 0xFF))) / 2;
+								sr = sr < 0 ? 0 : sr > 255 ? 255 : sr;
+								sg = sg < 0 ? 0 : sg > 255 ? 255 : sg;
+								sb = sb < 0 ? 0 : sb > 255 ? 255 : sb;
+								sharp[(size_t)y * BG_W + (size_t)x] = 0xFF000000u | (uint32_t)sr << 16 | (uint32_t)sg << 8 | (uint32_t)sb;
+							}
+						}
+						free(out);
+						out = sharp;
+					}
 				stbi_image_free(rgba);
 				}
 				if (out) {
@@ -4751,41 +4777,56 @@ static void draw_status(void)
 static void draw_tab_content(uint32_t tab, uint32_t sel, int32_t scroll, const float *row_grow)
 {
 	if (tab == TAB_GAMES) {
+		(void)scroll;
 		series_rebuild_shelves();
 		series_tick_scroll();
 		const uint32_t fg = (series_home_row == 0 && game_list_count) ? game_list[sel]
 			: (series_home_row >= 2) ? series_shelf_focused_game() : UINT32_MAX;
 		series_tick_hero(fg, fg == UINT32_MAX || IS_ALL_TILE(fg));
+		clip_begin(0, 96, (int32_t)screen_w, (int32_t)screen_h - 96);
 		const int32_t home_keep_dy = g_dy;
 		g_dy = home_keep_dy - series_scroll_offset();
-		if (game_list_count)
-			txt(MARGIN_X, 266, 1, 0xCCFFFFFFu, "Continuar jogando");
-		series_draw_bottom_cards();
-		// The selected tile is drawn last, so it's over its neighbours as it grows.
-		for (uint32_t pos = 0; pos < game_list_count; pos++) {
-			if (pos == sel)
-				continue;
-			int32_t x, y, w, h;
-			pos_rect(pos, &x, &y, &w, &h);
-			float ia;
-			int32_t iy;
-			intro_begin(pos, &ia, &iy);
-			draw_tile(game_list[pos], x - scroll, y, w, h, tile_tween[game_list[pos]].value, false, pos == 0);
-			intro_end(ia, iy);
-		}
 		if (game_list_count) {
-			int32_t x, y, w, h;
-			pos_rect(sel, &x, &y, &w, &h);
-			float ia;
-			int32_t iy;
-			intro_begin(sel, &ia, &iy);
-			draw_tile(game_list[sel], x - scroll, y, w, h, tile_tween[game_list[sel]].value, true, sel == 0);
-			intro_end(ia, iy);
+			txt(MARGIN_X, 274, 1, 0xCCFFFFFFu, "Continuar jogando");
+			enum { HW = 144, HH = 197, HGAP = 16, HY = 304 };
+			const int32_t stride = HW + HGAP;
+			const int32_t view_w = (int32_t)screen_w - 2 * MARGIN_X;
+			const int32_t total_w = (int32_t)game_list_count * stride - HGAP;
+			static float home_sx = 0.0f;
+			float max_sx = (float)(total_w - view_w);
+			if (max_sx < 0.0f) max_sx = 0.0f;
+			float target_sx = (float)((int32_t)sel * stride - view_w / 3);
+			if (target_sx < 0.0f) target_sx = 0.0f;
+			if (target_sx > max_sx) target_sx = max_sx;
+			home_sx += (target_sx - home_sx) * 0.22f;
+			const int32_t sx = (int32_t)(home_sx + 0.5f);
+			for (uint32_t pos = 0; pos < game_list_count; pos++) {
+				if (pos == sel && series_home_row == 0)
+					continue;
+				const int32_t x = MARGIN_X + (int32_t)pos * stride - sx;
+				if (x + HW < -20 || x > (int32_t)screen_w + 20)
+					continue;
+				float ia;
+				int32_t iy;
+				intro_begin(pos, &ia, &iy);
+				draw_tile(game_list[pos], x, HY, HW, HH, 0.0f, false, false);
+				intro_end(ia, iy);
+			}
+			if (sel < game_list_count && series_home_row == 0) {
+				const int32_t x = MARGIN_X + (int32_t)sel * stride - sx;
+				float ia;
+				int32_t iy;
+				intro_begin(sel, &ia, &iy);
+				draw_tile(game_list[sel], x, HY, HW, HH, 1.0f, true, false);
+				intro_end(ia, iy);
+			}
 		}
+		series_draw_bottom_cards();
 		if (!game_list_count)
 			txt(MARGIN_X, TOP_Y, 2, COLOR_MUTED, "No games found in Hdd1:\\Content");
 		series_draw_shelves();
 		g_dy = home_keep_dy;
+		clip_end();
 	} else if (tab == TAB_APPS) {
 		for (uint32_t i = 0; i < app_list_count; i++) {
 			if (i == sel)
@@ -4996,38 +5037,7 @@ static void draw_footer(bool pad_connected, int mode, const char *message)
 	// The line the footer's things are centred on.
 	const int32_t centre = (int32_t)screen_h - 36;
 	if (font_ready()) {
-		// Three icons: the accent colour when the controller is connected, FTP is on and the network has a link, a dark shade of
-		// it when not. The network's is the Ethernet port's, or the waves for a wireless link.
-		const uint32_t dark = mix_color(accent_color, COLOR_BG, 0.80f);
-		const int network_icon = net_linked && net_wireless ? ICON_WIFI : ICON_ETHERNET;
-		// At the right, where the button hints were: the three that are always there end at the right margin, and the
-		// Bluetooth and install ones come in to their left. A soft black shadow a pixel down and right under each, so
-		// they show on the light presets too.
-		const int32_t pad_x = (int32_t)screen_w - MARGIN_X - 134;
-		icon_draw(ICON_CONTROLLER, pad_x + 1, centre - 16, 34, 34, 0x90000000);
-		icon_draw(ICON_SERVER, pad_x + 51, centre - 16, 34, 34, 0x90000000);
-		icon_draw(network_icon, pad_x + 101, centre - 16, 34, 34, 0x90000000);
-		icon_draw(ICON_CONTROLLER, pad_x, centre - 17, 34, 34, pad_connected ? accent_color : dark);
-		icon_draw(ICON_SERVER, pad_x + 50, centre - 17, 34, 34, ftp_is_up() ? accent_color : dark);
-		icon_draw(network_icon, pad_x + 100, centre - 17, 34, 34, net_linked ? accent_color : dark);
-		// The Bluetooth one: there only while Bluetooth is on, zooming in as it's turned on and out as it's turned off, and
-		// flashing while the dongle isn't ready.
-		static float bluetooth_zoom;
-		bluetooth_zoom += ((bt_enabled ? 1.0f : 0.0f) - bluetooth_zoom) * 0.16f;
-		if (bluetooth_zoom > 0.02f) {
-			struct timespec now;
-			clock_gettime(CLOCK_MONOTONIC, &now);
-			const float phase = (float)(((int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000) % 1000) / 1000.0f;
-			const float pulse = 0.5f + 0.5f * sinf(phase * 6.2831853f);
-			const bool ready = !strcmp(bt_state, "ready");
-			const uint32_t color = ready ? accent_color : mix_color(dark, accent_color, pulse);
-			const int32_t size = (int32_t)(34.0f * bluetooth_zoom + 0.5f);
-			const int32_t cx = pad_x - 33, cy = centre;
-			icon_draw(ICON_BLUETOOTH, cx - size / 2 + 1, cy - size / 2 + 1, size, size, 0x90000000);
-			icon_draw(ICON_BLUETOOTH, cx - size / 2, cy - size / 2, size, size, color);
-		}
-		// It stands where Bluetooth's would, and moves along to the left as that comes.
-		draw_install_icon(pad_x - 31 - (int32_t)(50.0f * bluetooth_zoom + 0.5f), centre);
+		draw_install_icon((int32_t)screen_w - MARGIN_X - 24, centre);
 		hints_footer(mode);
 	} else {
 		const char *const pad_text = pad_connected ? "controller connected" : "no controller";
@@ -9546,21 +9556,38 @@ settings_sub_step();
 		const bool lb = pad->buttons & INPUT_GAMEPAD_LEFT_SHOULDER;
 		const bool rb = pad->buttons & INPUT_GAMEPAD_RIGHT_SHOULDER;
 		const bool back = pad->buttons & INPUT_GAMEPAD_BACK;
-		if (!back && !details && !press_wait && app_screen == APP_NONE && flyout < 0 && launch_fade < 0 && (edge_tab || (lb && !lb_was) || (rb && !rb_was))) {
-			const int32_t dir = lb && !lb_was ? -1 : rb && !rb_was ? 1 : edge_tab;
-			const int32_t next = (int32_t)tab + dir;
-			// The pages sit in a row, so there's nothing to the left of the first or the right of the last.
-			if (next >= 0 && next < (int32_t)TABS) {
-				// A library that's open closes with the change of tab, and doesn't follow to the next one.
-				library = false;
-				lib_slide = (Slide){ 0.0f, 0.0f, 0.0f, 1.0f };
-				tab_start = pan_cut(pan_t, tab_dir, tab_from != tab);
-				tab_dir = dir;
-				tab_from = tab;
-				tab = (uint32_t)next;
+		if (!back && !details && !press_wait && app_screen == APP_NONE && flyout < 0 && launch_fade < 0 && !series_drawer_open && !series_who_open &&
+				(edge_tab || (lb && !lb_was) || (rb && !rb_was))) {
+			const int32_t dir = (lb && !lb_was) ? -1 : (rb && !rb_was) ? 1 : edge_tab;
+			const int32_t cur_hub = library ? 1 : (tab == TAB_SETTINGS ? 2 : 0);
+			const int32_t next_hub = cur_hub + dir;
+			if (next_hub >= 0 && next_hub <= 2) {
 				confirming = false;
 				message[0] = 0;
-				pan_t = 0.0f;
+				if (next_hub == 1) {
+					lib_count = 0;
+					for (uint32_t i = 0; i < all_count; i++)
+						lib_list[lib_count++] = all_list[i];
+					for (uint32_t i = 0; i < all_apps_count; i++)
+						lib_list[lib_count++] = all_apps[i];
+					tab = TAB_GAMES;
+					library = true;
+					library_apps = false;
+					lib_sel = 0;
+					lib_first = 0;
+					lib_scroll = 0.0f;
+				} else {
+					const uint32_t target_tab = (next_hub == 2) ? TAB_SETTINGS : TAB_GAMES;
+					library = false;
+					lib_slide = (Slide){ 0.0f, 0.0f, 0.0f, 1.0f };
+					if (tab != target_tab) {
+						tab_start = pan_cut(pan_t, tab_dir, tab_from != tab);
+						tab_dir = dir;
+						tab_from = tab;
+						tab = target_tab;
+						pan_t = 0.0f;
+					}
+				}
 				sfx_play(SFX_TAB);
 			}
 		}
@@ -10385,17 +10412,10 @@ fly_sel = 1;
 		uint32_t *const sel = &selected[tab];
 		const uint32_t sel_before = *sel;
 		if (tab == TAB_GAMES && game_list_count) {
-			int target = -1;
-			if (fire_left)
-				target = pos_toward(0, *sel, -1, 0, game_list_count);
-			if (fire_right)
-				target = pos_toward(0, *sel, 1, 0, game_list_count);
-			if (fire_up)
-				target = pos_toward(0, *sel, 0, -1, game_list_count);
-			if (fire_down)
-				target = pos_toward(0, *sel, 0, 1, game_list_count);
-			if (target >= 0)
-				*sel = (uint32_t)target;
+			if (fire_left && *sel > 0)
+				(*sel)--;
+			if (fire_right && *sel + 1 < game_list_count)
+				(*sel)++;
 			if (a_pressed && game_list[*sel] == ALL_TILE) {
 				// The All games tile opens the library.
 				lib_count = 0;
