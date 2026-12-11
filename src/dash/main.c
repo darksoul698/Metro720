@@ -76,11 +76,10 @@ enum {
 	HEADER_BYTES = 0x2000,
 	NAME_BYTES = 96,
 	ROWS = 2,
-	// The art is 219x300 with the banner's top 40 rows cut: 219x260.
-	COVER_CROP = 40,
-	// A tile is the art at 205x243, the same shape as the cover; the featured one is two tiles tall.
-	TILE_W = 205,
-	TILE_H = 243,
+	// Arte integral (sem cortar a faixa superior Xbox 360) com proporcao real de caixa (~0.73) para 7 por linha.
+	COVER_CROP = 0,
+	TILE_W = 136,
+	TILE_H = 186,
 	// Between tiles, the same as between the settings' ones.
 	GAP = 8,
 	BIG_W = TILE_W * 2 + GAP,
@@ -2802,37 +2801,60 @@ static void *bg_thread(void *argument)
 						out[i] = 0xFF000000u | r << 16 | g << 8 | b;
 					}
 				} else {
-					// Any other picture is scaled to fill the screen, the part that doesn't fit cut off, each pixel the
-					// mean of the square of source pixels it covers.
-					out = malloc((size_t)BG_W * BG_H * sizeof(uint32_t));
-					if (out) {
-						const float scale = (float)BG_W / (float)w > (float)BG_H / (float)h ? (float)BG_W / (float)w :
-							(float)BG_H / (float)h;
-						const float off_x = ((float)w - (float)BG_W / scale) * 0.5f;
-						const float off_y = ((float)h - (float)BG_H / scale) * 0.5f;
-						int n = (int)(1.0f / scale);
-						n = n < 1 ? 1 : n > 4 ? 4 : n;
-						for (int y = 0; y < BG_H; y++) {
-							for (int x = 0; x < BG_W; x++) {
-								uint32_t sum[3] = { 0, 0, 0 };
-								for (int j = 0; j < n; j++) {
-									for (int i = 0; i < n; i++) {
-										int sx = (int)(off_x + ((float)x + ((float)i + 0.5f) / (float)n) / scale);
-										int sy = (int)(off_y + ((float)y + ((float)j + 0.5f) / (float)n) / scale);
-										sx = sx < 0 ? 0 : sx >= w ? w - 1 : sx;
-										sy = sy < 0 ? 0 : sy >= h ? h - 1 : sy;
-										const unsigned char *const p = rgba + ((size_t)sy * (size_t)w + (size_t)sx) * 4;
-										sum[0] += p[0];
-										sum[1] += p[1];
-										sum[2] += p[2];
-									}
-								}
-								const uint32_t d = (uint32_t)(n * n);
-								out[(size_t)y * BG_W + (size_t)x] = 0xFF000000u | (sum[0] / d) << 16 | (sum[1] / d) << 8 | sum[2] / d;
+					// Escala bicubica (Catmull-Rom) para preencher 1920x1080 sem blocos serrilhados.
+				out = malloc((size_t)BG_W * BG_H * sizeof(uint32_t));
+				if (out) {
+					const float scale = (float)BG_W / (float)w > (float)BG_H / (float)h ? (float)BG_W / (float)w :
+						(float)BG_H / (float)h;
+					const float off_x = ((float)w - (float)BG_W / scale) * 0.5f;
+					const float off_y = ((float)h - (float)BG_H / scale) * 0.5f;
+					for (int y = 0; y < BG_H; y++) {
+						const float syf = off_y + ((float)y + 0.5f) / scale - 0.5f;
+						const int y1 = (int)floorf(syf);
+						const float ty = syf - (float)y1;
+						float wy[4];
+						{
+							const float t2 = ty * ty, t3 = t2 * ty;
+							wy[0] = -0.5f * t3 + t2 - 0.5f * ty;
+							wy[1] =  1.5f * t3 - 2.5f * t2 + 1.0f;
+							wy[2] = -1.5f * t3 + 2.0f * t2 + 0.5f * ty;
+							wy[3] =  0.5f * t3 - 0.5f * t2;
+						}
+						for (int x = 0; x < BG_W; x++) {
+							const float sxf = off_x + ((float)x + 0.5f) / scale - 0.5f;
+							const int x1 = (int)floorf(sxf);
+							const float tx = sxf - (float)x1;
+							float wx[4];
+							{
+								const float t2 = tx * tx, t3 = t2 * tx;
+								wx[0] = -0.5f * t3 + t2 - 0.5f * tx;
+								wx[1] =  1.5f * t3 - 2.5f * t2 + 1.0f;
+								wx[2] = -1.5f * t3 + 2.0f * t2 + 0.5f * tx;
+								wx[3] =  0.5f * t3 - 0.5f * t2;
 							}
+							float acc[3] = { 0.0f, 0.0f, 0.0f };
+							for (int j = -1; j <= 2; j++) {
+								int sy = y1 + j;
+								sy = sy < 0 ? 0 : sy >= h ? h - 1 : sy;
+								const float py_w = wy[j + 1];
+								for (int i = -1; i <= 2; i++) {
+									int sx = x1 + i;
+									sx = sx < 0 ? 0 : sx >= w ? w - 1 : sx;
+									const unsigned char *const p = rgba + ((size_t)sy * (size_t)w + (size_t)sx) * 4;
+									const float wt = py_w * wx[i + 1];
+									acc[0] += (float)p[0] * wt;
+									acc[1] += (float)p[1] * wt;
+									acc[2] += (float)p[2] * wt;
+								}
+							}
+							const int r = acc[0] < 0.0f ? 0 : acc[0] > 255.0f ? 255 : (int)(acc[0] + 0.5f);
+							const int g = acc[1] < 0.0f ? 0 : acc[1] > 255.0f ? 255 : (int)(acc[1] + 0.5f);
+							const int b = acc[2] < 0.0f ? 0 : acc[2] > 255.0f ? 255 : (int)(acc[2] + 0.5f);
+							out[(size_t)y * BG_W + (size_t)x] = 0xFF000000u | (uint32_t)r << 16 | (uint32_t)g << 8 | (uint32_t)b;
 						}
 					}
-					stbi_image_free(rgba);
+				}
+				stbi_image_free(rgba);
 				}
 				if (out) {
 					bg_pixels = out;
@@ -3092,8 +3114,29 @@ static void rect(int32_t x, int32_t y, int32_t w, int32_t h, uint32_t argb)
 			*p++ = '\n';
 	}
 	*p = 0;
+	const int64_t num = fb_w > 0 && screen_w > 0 ? (int64_t)fb_w : 1;
+	const int64_t den = screen_w > 0 ? (int64_t)screen_w : 1;
+	const int32_t rx = (int32_t)((int64_t)x * num / den);
+	const int32_t ry = (int32_t)((int64_t)y * num / den);
+	const int32_t rw = (int32_t)((int64_t)w * num / den);
+	const int32_t rh = (int32_t)((int64_t)h * num / den);
 	set_scissor_logical(x, y, w, h);
-	xsdk_text_draw(x, y, 8, argb, text);
+	const int32_t b_cols = (rw + BLOCK_W - 1) / BLOCK_W;
+	const int32_t b_rows = (rh + BLOCK_H - 1) / BLOCK_H;
+	char rtext[24 * 7 * 3 + 7 + 1];
+	char *rp = rtext;
+	const int p_cols = b_cols > 24 ? 24 : b_cols < 1 ? 1 : b_cols;
+	const int p_rows = b_rows > 7 ? 7 : b_rows < 1 ? 1 : b_rows;
+	for (int rr = 0; rr < p_rows; rr++) {
+		for (int cc = 0; cc < p_cols; cc++) {
+			memcpy(rp, "\xE2\x96\x88", 3);
+			rp += 3;
+		}
+		if (rr + 1 < p_rows)
+			*rp++ = '\n';
+	}
+	*rp = 0;
+	xsdk_text_draw(rx, ry, 8, argb, rtext);
 	if (clip_on)
 		set_scissor_logical(clip_x, clip_y, clip_w, clip_h);
 	else
@@ -9080,7 +9123,7 @@ static void draw_popup(void)
 }
 // ---- the library: every game, as a grid of small covers
 
-enum { LIB_COLS = 5, LIB_W = TILE_W, LIB_H = TILE_H, LIB_GAP = GAP, LIB_VISIBLE = 2 };
+enum { LIB_COLS = 7, LIB_W = 132, LIB_H = 180, LIB_GAP = 14, LIB_VISIBLE = 2 };
 static uint32_t lib_list[MAX_GAMES];
 static uint32_t lib_count;
 
@@ -9608,6 +9651,16 @@ settings_sub_step();
 		static bool back_was = false;
 		static bool back_combo_used = false;
 		static uint32_t back_tap_frames = 0;
+		if (series_who_open) {
+			if (a_pressed || (((pad->buttons & INPUT_GAMEPAD_B) != 0) && !b_was)) {
+				series_who_open = false;
+				sfx_play(SFX_SELECT);
+			} else if ((pad->buttons & INPUT_GAMEPAD_X) != 0) {
+				series_show_signin();
+				sfx_play(SFX_OPEN);
+			}
+			fire_left = fire_right = fire_up = fire_down = a_pressed = false;
+		}
 		const bool back_btn = (pad->buttons & INPUT_GAMEPAD_BACK) != 0;
 		const bool ota_combo = y_now && back_btn;
 		if (ota_combo && !ota_y_prev) {
@@ -10695,7 +10748,8 @@ draw_status();
 				(game_list_count ? game_list[selected[tab]] : 0) : tab == TAB_APPS && app_list_count ? app_list[selected[tab]] : 0;
 			const bool no_options = (!library && tab == TAB_SETTINGS) || under == ALL_TILE || under == ALL_APPS_TILE ||
 				under == INSTALLER2_TILE || under == MINIGAMES_TILE;
-			draw_footer(pad_connected, app_e > 0.5f ? 4 :
+			if (!series_drawer_open && !series_who_open)
+				draw_footer(pad_connected, app_e > 0.5f ? 4 :
 				flyout >= 0 && flyout < (int)SETTING_ROWS && !details ? 5 :
 				flyout >= 0 || details ? 2 : library ? (no_options ? 7 : 3) : no_options ? 6 : 0, message);
 			intro_end(ia, iy);
@@ -10709,6 +10763,7 @@ draw_status();
 		upick_draw(games[detail_game].name);
 		draw_popup();
 		apps_draw();
+		series_draw_who_playing();
 		series_draw_drawer();
 		}
 		vid_draw();

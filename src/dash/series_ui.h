@@ -105,21 +105,53 @@ static void series_tick_hero(uint32_t focused_game, bool is_special)
         }
 }
 
+static bool series_who_open = true;
+
 static void series_draw_hero_bg(void)
 {
-        if (!bg_texture_made || series_hero_alpha <= 0.01f)
-                return;
-        draw_quad(&bg_texture, 0, 0, (int32_t)screen_w, (int32_t)screen_h, 0.0f, 0.0f, 1.0f, 1.0f, series_hero_alpha * g_alpha);
-        /* Degrade escuro na metade inferior para manter leitura das capas e cards */
-        enum { STEPS = 18 };
-        const int32_t y0 = 210, h_total = (int32_t)screen_h - y0;
-        for (int i = 0; i < STEPS; i++) {
-                const int32_t ya = y0 + h_total * i / STEPS;
-                const int32_t yb = y0 + h_total * (i + 1) / STEPS;
-                const float t = (float)(i + 1) / (float)STEPS;
-                const uint32_t a = (uint32_t)(t * t * 215.0f * series_hero_alpha);
-                rect(0, ya, (int32_t)screen_w, yb - ya, (a << 24) | 0x000A0E16u);
-        }
+	if (!bg_texture_made || series_hero_alpha <= 0.01f)
+		return;
+	/* Movimento Ken Burns sutil na GPU (zoom 6% + deriva lenta sem borrao) */
+	const float z = 0.94f;
+	const float span = 1.0f - z;
+	const float ux = 0.5f * span + 0.42f * span * sinf(glow_clock * 0.14f);
+	const float vy = 0.5f * span + 0.38f * span * cosf(glow_clock * 0.11f);
+	draw_quad(&bg_texture, 0, 0, (int32_t)screen_w, (int32_t)screen_h, ux, vy, ux + z, vy + z, series_hero_alpha * g_alpha);
+	/* Degrade escuro suave a partir de y=320 para manter o topo do wallpaper limpo e nitido */
+	enum { STEPS = 18 };
+	const int32_t y0 = 320, h_total = (int32_t)screen_h - y0;
+	for (int i = 0; i < STEPS; i++) {
+		const int32_t ya = y0 + h_total * i / STEPS;
+		const int32_t yb = y0 + h_total * (i + 1) / STEPS;
+		const float t = (float)(i + 1) / (float)STEPS;
+		const uint32_t a = (uint32_t)(t * t * 195.0f * series_hero_alpha);
+		rect(0, ya, (int32_t)screen_w, yb - ya, (a << 24) | 0x000A0E16u);
+	}
+}
+
+static void series_draw_who_playing(void)
+{
+	if (!series_who_open)
+		return;
+	rect(0, 0, (int32_t)screen_w, (int32_t)screen_h, 0xCC070B12u);
+	const int32_t pw = 540, ph = 250;
+	const int32_t px = ((int32_t)screen_w - pw) / 2;
+	const int32_t py = ((int32_t)screen_h - ph) / 2;
+	ct_rrect(px - 2, py - 2, pw + 4, ph + 4, 16, mix_color(accent_color, 0x44FFFFFFu, 0.3f));
+	ct_rrect(px, py, pw, ph, 14, 0xF6131A26u);
+	txt(px + 28, py + 24, 2, 0xFFFFFFFFu, "Quem esta jogando?");
+
+	char gamer[32] = "Jogador";
+	if (XamUserGetSigninState(0) != 0)
+		(void)XamUserGetName(0, gamer, sizeof gamer);
+	ct_rrect(px + 28, py + 76, pw - 56, 76, 10, accent_color);
+	ct_rrect(px + 31, py + 79, pw - 62, 70, 8, 0xEE1A2538u);
+	ct_circle(px + 68, py + 114, 22, accent_color);
+	font_icon(ICON_CONTROLLER, px + 53, py + 99, 30, 30, 0xFFFFFFFFu);
+	txt(px + 104, py + 92, 2, 0xFFFFFFFFu, gamer);
+	txt(px + 104, py + 120, 1, accent_color, "Continuar com este perfil");
+
+	txt(px + 28, py + ph - 40, 1, COLOR_MUTED, "A Continuar    X Trocar perfil");
 }
 
 static float series_scroll_y = 0.0f;
@@ -222,78 +254,70 @@ enum { DRAWER_ITEMS = 9 };
 
 static void series_draw_drawer(void)
 {
-        series_drawer_e += ((series_drawer_open ? 1.0f : 0.0f) - series_drawer_e) * 0.28f;
-        if (series_drawer_e < 0.01f) {
-                series_drawer_e = 0.0f;
-                return;
-        }
-        const uint32_t dim_a = (uint32_t)(series_drawer_e * 145.0f);
-        rect(0, 0, (int32_t)screen_w, (int32_t)screen_h, dim_a << 24);
+	series_drawer_e += ((series_drawer_open ? 1.0f : 0.0f) - series_drawer_e) * 0.28f;
+	if (series_drawer_e < 0.01f) {
+		series_drawer_e = 0.0f;
+		return;
+	}
+	const uint32_t dim_a = (uint32_t)(series_drawer_e * 165.0f);
+	rect(0, 0, (int32_t)screen_w, (int32_t)screen_h, dim_a << 24);
 
-        const int32_t w = 368, h = (int32_t)screen_h - 32;
-        const int32_t x = 16 - (int32_t)((1.0f - series_drawer_e) * 400.0f);
-        const int32_t y = 16;
+	const int32_t w = 380, h = (int32_t)screen_h - 32;
+	const int32_t x = 16 - (int32_t)((1.0f - series_drawer_e) * 410.0f);
+	const int32_t y = 16;
 
-        ct_rrect(x, y, w, h, 14, 0xF2151B26u);
-        /* Brilho suave na cor de destaque na base do menu lateral */
-        const uint32_t rgb = accent_color & 0x00FFFFFFu;
-        for (int b = 0; b < 14; b++) {
-                const int32_t by = y + h - 140 + b * 10;
-                const uint32_t ba = (uint32_t)((b + 1) * 5);
-                rect(x + 4, by, w - 8, 10, (ba << 24) | rgb);
-        }
+	ct_rrect(x - 2, y - 2, w + 4, h + 4, 16, mix_color(accent_color, 0x33FFFFFFu, 0.25f));
+	ct_rrect(x, y, w, h, 14, 0xF5131924u);
 
-        char gamer[32] = "Jogador";
-        if (XamUserGetSigninState(0) != 0)
-                (void)XamUserGetName(0, gamer, sizeof gamer);
-        ct_circle(x + 44, y + 46, 22, mix_color(accent_color, 0xFF202A3A, 0.35f));
-        font_icon(ICON_CONTROLLER, x + 28, y + 30, 32, 32, 0xFFFFFFFF);
-        txt(x + 78, y + 30, 2, COLOR_TEXT, gamer);
-        char dr_sub[64];
-        snprintf(dr_sub, sizeof dr_sub, "Metro 720 %s · %s", METRO720_VERSION, (fb_w == 1920) ? "1080p" : "720p");
-        txt(x + 78, y + 56, 1, accent_color, dr_sub);
+	char gamer[32] = "Jogador";
+	if (XamUserGetSigninState(0) != 0)
+		(void)XamUserGetName(0, gamer, sizeof gamer);
+	ct_circle(x + 44, y + 42, 20, mix_color(accent_color, 0xFF202A3Au, 0.35f));
+	font_icon(ICON_CONTROLLER, x + 30, y + 28, 28, 28, 0xFFFFFFFFu);
+	txt(x + 76, y + 24, 2, 0xFFFFFFFFu, gamer);
+	char dr_sub[64];
+	snprintf(dr_sub, sizeof dr_sub, "Metro 720 %s · %s", METRO720_VERSION, (fb_w == 1920) ? "1080p" : "720p");
+	txt(x + 76, y + 50, 1, accent_color, dr_sub);
 
-        static const char *const labels[DRAWER_ITEMS] = {
-                "Inicio",
-                "Biblioteca",
-                "Arquivos",
-                "Configuracoes",
-                "Atualizar Metro 720 (OTA)",
-                "Trocar de perfil",
-                "Abrir a bandeja",
-                "Reiniciar",
-                "Desligar"
-        };
-        static const int dicons[DRAWER_ITEMS] = {
-                ICON_HOME,
-                ICON_ALBUMS,
-                ICON_FOLDER,
-                ICON_PALETTE,
-                ICON_INSTALL,
-                ICON_CONTROLLER,
-                ICON_DISC,
-                ICON_PLAY,
-                ICON_POWER
-        };
+	static const char *const labels[DRAWER_ITEMS] = {
+		"Inicio",
+		"Biblioteca",
+		"Arquivos",
+		"Configuracoes",
+		"Atualizar Metro 720 (OTA)",
+		"Trocar de perfil",
+		"Abrir a bandeja",
+		"Reiniciar",
+		"Desligar"
+	};
+	static const int dicons[DRAWER_ITEMS] = {
+		ICON_HOME,
+		ICON_ALBUMS,
+		ICON_FOLDER,
+		ICON_PALETTE,
+		ICON_INSTALL,
+		ICON_CONTROLLER,
+		ICON_DISC,
+		ICON_PLAY,
+		ICON_POWER
+	};
 
-        for (int i = 0; i < DRAWER_ITEMS; i++) {
-                const int32_t iy = y + 96 + i * 54 + (i >= 5 ? 16 : 0);
-                if (i == 5)
-                        rect(x + 22, iy - 10, w - 44, 1, 0x28FFFFFFu);
-                const bool sel = (i == series_drawer_sel);
-                if (sel) {
-                        ct_rrect(x + 14, iy, w - 28, 46, 10, accent_color);
-                        ct_rrect(x + 17, iy + 3, w - 34, 40, 8, 0xE81C2636u);
-                }
-                font_icon(dicons[i], x + 28, iy + 10, 26, 26, sel ? accent_color : 0xDDF0F4FAu);
-                txt(x + 66, iy + 13, 1, COLOR_TEXT, labels[i]);
-        }
+	for (int i = 0; i < DRAWER_ITEMS; i++) {
+		const int32_t iy = y + 86 + i * 54 + (i >= 5 ? 14 : 0);
+		if (i == 5)
+			rect(x + 22, iy - 8, w - 44, 1, 0x28FFFFFFu);
+		const bool sel = (i == series_drawer_sel);
+		if (sel) {
+			ct_rrect(x + 14, iy, w - 28, 44, 9, accent_color);
+			ct_rrect(x + 17, iy + 3, w - 34, 38, 7, 0xEC1A2434u);
+		}
+		font_icon(dicons[i], x + 28, iy + 9, 25, 25, sel ? accent_color : 0xDDF0F4FAu);
+		txt(x + 64, iy + 12, 1, 0xFFFFFFFFu, labels[i]);
+	}
 
-        if (ota_status_msg[0]) {
-                ct_rrect(x + 14, y + h - 66, w - 28, 30, 8, 0xEE1F2B3Eu);
-                txt(x + 24, y + h - 59, 1, 0xFFFFFFFFu, ota_status_msg);
-        }
-        txt(x + 22, y + h - 30, 1, COLOR_MUTED, "A Selecionar    Back / B Fechar");
+	if (ota_status_msg[0])
+		txt(x + 22, y + h - 54, 1, accent_color, ota_status_msg);
+	txt(x + 22, y + h - 28, 1, COLOR_MUTED, "A Selecionar    Back / B Fechar");
 }
 
 
@@ -302,9 +326,9 @@ enum {
         SERIES_MAX_SHELVES = 4,
         SERIES_SHELF_Y0 = 696,
         SERIES_SHELF_STEP = 266,
-        SERIES_TILE_W = 166,
-        SERIES_TILE_H = 198,
-        SERIES_TILE_GAP = 18
+        SERIES_TILE_W = 134,
+	SERIES_TILE_H = 183,
+	SERIES_TILE_GAP = 14
 };
 
 typedef struct {
