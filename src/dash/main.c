@@ -2536,11 +2536,18 @@ static bool cover_decode(uint32_t i, bool featured, CoverImage *image)
 	char path[64];
 	int source = cover_source(games[i].title_id, path, sizeof path);
 	if (source == 1) {
-		if (unity_read(path, featured, image))
-			return true;
-		xsdk_log_write("covers: %08X: the XboxUnity file is bad", (unsigned)games[i].title_id);
-		cover_path(games[i].title_id, "jpg", path, sizeof path);
-		source = 2;
+		char full_jpg[64];
+		cover_path(games[i].title_id, "jpg", full_jpg, sizeof full_jpg);
+		if (file_exists(full_jpg)) {
+			snprintf(path, sizeof path, "%s", full_jpg);
+			source = 2;
+		} else {
+			if (unity_read(path, featured, image))
+				return true;
+			xsdk_log_write("covers: %08X: the XboxUnity file is bad", (unsigned)games[i].title_id);
+			cover_path(games[i].title_id, "jpg", path, sizeof path);
+			source = 2;
+		}
 	}
 	const bool custom = source == 0;
 	const int fd = open(path, O_RDONLY);
@@ -2814,11 +2821,11 @@ static void *bg_thread(void *argument)
 						const float ty = syf - (float)y1;
 						float wy[4];
 						{
-							const float t2 = ty * ty, t3 = t2 * ty;
-							wy[0] = (-7.0f * t3 + 15.0f * t2 - 9.0f * ty + 1.0f) / 18.0f;
-							wy[1] = ( 21.0f * t3 - 36.0f * t2 + 16.0f) / 18.0f;
-							wy[2] = (-21.0f * t3 + 27.0f * t2 + 9.0f * ty + 1.0f) / 18.0f;
-							wy[3] = (  7.0f * t3 -  6.0f * t2) / 18.0f;
+							const float t2 = ty * ty, t3 = t2 * ty, omt = 1.0f - ty;
+							wy[0] = (omt * omt * omt) / 6.0f;
+							wy[1] = (3.0f * t3 - 6.0f * t2 + 4.0f) / 6.0f;
+							wy[2] = (-3.0f * t3 + 3.0f * t2 + 3.0f * ty + 1.0f) / 6.0f;
+							wy[3] = t3 / 6.0f;
 						}
 						for (int x = 0; x < BG_W; x++) {
 							const float sxf = off_x + ((float)x + 0.5f) / scale - 0.5f;
@@ -2826,11 +2833,11 @@ static void *bg_thread(void *argument)
 							const float tx = sxf - (float)x1;
 							float wx[4];
 							{
-								const float t2 = tx * tx, t3 = t2 * tx;
-								wx[0] = (-7.0f * t3 + 15.0f * t2 - 9.0f * tx + 1.0f) / 18.0f;
-								wx[1] = ( 21.0f * t3 - 36.0f * t2 + 16.0f) / 18.0f;
-								wx[2] = (-21.0f * t3 + 27.0f * t2 + 9.0f * tx + 1.0f) / 18.0f;
-								wx[3] = (  7.0f * t3 -  6.0f * t2) / 18.0f;
+								const float t2 = tx * tx, t3 = t2 * tx, omt = 1.0f - tx;
+								wx[0] = (omt * omt * omt) / 6.0f;
+								wx[1] = (3.0f * t3 - 6.0f * t2 + 4.0f) / 6.0f;
+								wx[2] = (-3.0f * t3 + 3.0f * t2 + 3.0f * tx + 1.0f) / 6.0f;
+								wx[3] = t3 / 6.0f;
 							}
 							float acc[3] = { 0.0f, 0.0f, 0.0f };
 							for (int j = -1; j <= 2; j++) {

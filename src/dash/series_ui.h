@@ -112,14 +112,14 @@ static void series_draw_hero_bg(void)
 	if (!bg_texture_made || series_hero_alpha <= 0.01f)
 		return;
 	/* Movimento Ken Burns sutil na GPU (zoom 6% + deriva lenta sem borrao) */
-	const float z = 0.94f;
+	const float z = 0.985f;
 	const float span = 1.0f - z;
 	const float ux = 0.5f * span + 0.42f * span * sinf(glow_clock * 0.14f);
 	const float vy = 0.5f * span + 0.38f * span * cosf(glow_clock * 0.11f);
 	draw_quad(&bg_texture, 0, 0, (int32_t)screen_w, (int32_t)screen_h, ux, vy, ux + z, vy + z, series_hero_alpha * g_alpha);
 	/* Degrade escuro suave a partir de y=320 para manter o topo do wallpaper limpo e nitido */
 	enum { STEPS = 18 };
-	const int32_t y0 = 320, h_total = (int32_t)screen_h - y0;
+	const int32_t y0 = 360, h_total = (int32_t)screen_h - y0;
 	for (int i = 0; i < STEPS; i++) {
 		const int32_t ya = y0 + h_total * i / STEPS;
 		const int32_t yb = y0 + h_total * (i + 1) / STEPS;
@@ -203,30 +203,37 @@ static void series_draw_top_bar(uint32_t active_tab, bool lib_open)
 
 static void series_draw_bottom_cards(void)
 {
-        static const char *const titles[4] = { "Aparencia", "Arquivos", "Console", "Todos os jogos" };
-        static const int icons[4] = { ICON_PALETTE, ICON_FOLDER, ICON_SERVER, ICON_ALBUMS };
-        char sub3[40];
-        snprintf(sub3, sizeof sub3, "%u jogos", (unsigned)game_count);
-        const char *subs[4] = { "cor, fundo e fileiras", "HD, pendrives e DVD", "temperatura, rede, energia", sub3 };
+	if (series_scroll_y >= 100.0f)
+		return;
+	const float keep_cards_alpha = g_alpha;
+	if (series_scroll_y > 0.0f)
+		g_alpha *= 1.0f - (series_scroll_y / 100.0f);
 
-        const int32_t total_w = (int32_t)screen_w - 2 * MARGIN_X;
-        const int32_t gap = 16;
-        const int32_t card_w = (total_w - 3 * gap) / 4;
-        const int32_t card_y = 542, card_h = 116;
+	static const char *const titles[4] = { "Aparencia", "Arquivos", "Console", "Todos os jogos" };
+	static const int icons[4] = { ICON_PALETTE, ICON_FOLDER, ICON_SERVER, ICON_ALBUMS };
+	char sub3[40];
+	snprintf(sub3, sizeof sub3, "%u jogos", (unsigned)game_count);
+	const char *subs[4] = { "cor, fundo e fileiras", "HD, pendrives e DVD", "temperatura, rede, energia", sub3 };
 
-        for (int i = 0; i < 4; i++) {
-                const int32_t x = MARGIN_X + i * (card_w + gap);
-                const bool focused = (series_home_row == 1 && series_card_sel == i && !series_drawer_open);
-                if (focused) {
-                        ct_rrect(x - 3, card_y - 3, card_w + 6, card_h + 6, 12, accent_color);
-                        ct_rrect(x, card_y, card_w, card_h, 10, 0xE6161D29u);
-                } else {
-                        ct_rrect(x, card_y, card_w, card_h, 10, 0xC4121722u);
-                }
-                font_icon(icons[i], x + card_w / 2 - 16, card_y + 16, 32, 32, focused ? accent_color : 0xDDF0F4FAu);
-                txt(x + 18, card_y + 62, 1, COLOR_TEXT, titles[i]);
-                txt(x + 18, card_y + 84, 1, COLOR_MUTED, subs[i]);
-        }
+	const int32_t total_w = (int32_t)screen_w - 2 * MARGIN_X;
+	const int32_t gap = 16;
+	const int32_t card_w = (total_w - 3 * gap) / 4;
+	const int32_t card_y = 542, card_h = 116;
+
+	for (int i = 0; i < 4; i++) {
+		const int32_t x = MARGIN_X + i * (card_w + gap);
+		const bool focused = (series_home_row == 1 && series_card_sel == i && !series_drawer_open);
+		if (focused) {
+			ct_rrect(x - 3, card_y - 3, card_w + 6, card_h + 6, 12, accent_color);
+			ct_rrect(x, card_y, card_w, card_h, 10, 0xE6161D29u);
+		} else {
+			ct_rrect(x, card_y, card_w, card_h, 10, 0xC4121722u);
+		}
+		icon_draw(icons[i], x + card_w / 2 - 16, card_y + 16, 32, 32, focused ? accent_color : 0xDDF0F4FAu);
+		txt(x + 18, card_y + 62, 1, COLOR_TEXT, titles[i]);
+		txt(x + 18, card_y + 84, 1, COLOR_MUTED, subs[i]);
+	}
+	g_alpha = keep_cards_alpha;
 }
 
 static void series_eject_tray(void)
