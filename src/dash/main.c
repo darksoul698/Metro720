@@ -2733,7 +2733,7 @@ static void cover_job_step(void)
 
 // ---- the background art of the game being launched
 
-enum { BG_W = 1920, BG_H = 1080, BG_MAX_FILE = 12 * 1024 * 1024 };
+enum { BG_W = 1280, BG_H = 720, BG_MAX_FILE = 12 * 1024 * 1024 };
 // BG_IDLE: nothing asked for; BG_LOADING: the thread is decoding it; BG_READY: pixels waiting to be put in the texture;
 // BG_SHOWN: in the texture; BG_NONE: there is none, or it failed.
 enum { BG_IDLE, BG_LOADING, BG_READY, BG_SHOWN, BG_NONE };
@@ -2787,7 +2787,7 @@ static void *bg_thread(void *argument)
 	} else {
 		struct stat info;
 		uint8_t *jpeg = NULL;
-		if (fstat(fd, &info) == 0 && info.st_size > 100 && info.st_size <= BG_MAX_FILE)
+		if (fstat(fd, &info) == 0 && info.st_size > 100 && info.st_size != 0x80ae && info.st_size <= BG_MAX_FILE)
 			jpeg = malloc((size_t)info.st_size);
 		if (!jpeg) {
 			art_log("launch art: %s is the wrong size or there's no memory for it", path);
@@ -3151,6 +3151,34 @@ static void rect(int32_t x, int32_t y, int32_t w, int32_t h, uint32_t argb)
 }
 
 // The part of a texture from (u0, v0) to (u1, v1) over the rectangle, faded by alpha.
+static float ui_os_x = 1.0f, ui_os_y = 1.0f;
+static float ui_overscan_saved = 0.96f;
+static bool ui_overscan_loaded = false;
+
+static void ui_overscan_init_once(void)
+{
+	if (ui_overscan_loaded)
+		return;
+	ui_overscan_loaded = true;
+	FILE *f = fopen("game:/borda.txt", "rb");
+	if (!f)
+		return;
+	char buf[32] = "";
+	if (fgets(buf, (int)sizeof buf, f)) {
+		float v = strtof(buf, NULL);
+		if (v >= 0.80f && v <= 1.00f)
+			ui_overscan_saved = v;
+	}
+	fclose(f);
+}
+
+static void ui_set_overscan(float s)
+{
+	ui_os_x = s;
+	ui_os_y = s;
+	font_set_overscan(s, s);
+}
+
 static void draw_quad(const XsdkTexture *texture, int32_t x, int32_t y, int32_t w, int32_t h, float u0, float v0,
 	float u1, float v1, float alpha)
 {
@@ -3162,7 +3190,7 @@ static void draw_quad(const XsdkTexture *texture, int32_t x, int32_t y, int32_t 
 	xsdk_gpu_set_shaders(&quad_vs, &quad_ps);
 	xsdk_built_shader_set_literals(&quad_vert);
 	xsdk_built_shader_set_literals(&quad_frag);
-	const float constants[16] = { (float)x, (float)y, (float)w, (float)h, (float)screen_w, (float)screen_h, 0, 0, u0, v0,
+	const float constants[16] = { (float)x, (float)y, (float)w, (float)h, (float)screen_w, (float)screen_h, ui_os_x, ui_os_y, u0, v0,
 		u1 - u0, v1 - v0, 1, 1, 1, alpha * g_master };
 	xsdk_gpu_set_vertex_constants(QUAD_VERT_PUSH, constants, QUAD_VERT_PUSH_REGISTERS);
 	xsdk_gpu_set_texture(QUAD_FRAG_SAMPLER_0_0, texture, &sampler);
@@ -4290,6 +4318,8 @@ static int32_t press_offset(void)
 
 // A tile: the cover, or a dark panel with the name where there's none yet. grow is its spring's value: the tile is
 // bigger by that much, with a thin border and a name bar that come with it.
+#include "s3cv.h"
+
 static void draw_tile(uint32_t game, int32_t x, int32_t y, int32_t w, int32_t h, float grow, bool selected, bool featured)
 {
 	const int32_t pad = (int32_t)(grow * GROW + (grow >= 0.0f ? 0.5f : -0.5f)) + ((int)game == press_tile ? press_offset() : 0);
@@ -4334,6 +4364,7 @@ static void draw_tile(uint32_t game, int32_t x, int32_t y, int32_t w, int32_t h,
 			draw_big_cover(x, y, w, h, cover_fade[game] * g_alpha);
 		else
 			draw_cover(game, x, y, w, h, cover_fade[game] * g_alpha);
+		s3cv_draw_for_game(game, x, y, w, h, cover_fade[game] * g_alpha);
 	} else {
 		rect(x, y, w, h, COLOR_PANEL);
 		fit_px(FONT_SMALL, games[game].name, w - 24, name, sizeof name);
@@ -10666,7 +10697,10 @@ fly_sel = 1;
 		}
 		// A video that has come in covers the whole screen: what is under it isn't drawn.
 		if (!(vid_on && vid_e >= 0.5f)) {
+		ui_overscan_init_once();
+		ui_set_overscan(1.0f);
 		draw_background();
+		ui_set_overscan(ui_overscan_saved);
 		if (tab == TAB_GAMES && !library && app_e < 0.5f)
 			series_draw_hero_bg();
 		{

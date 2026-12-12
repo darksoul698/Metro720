@@ -96,3 +96,4 @@ void font_glow(int32_t x, int32_t y, int32_t w, int32_t h, int32_t radius, uint3
 void font_flush(void);
 
 #endif
+void font_set_overscan(float sx, float sy);

@@ -10,6 +10,7 @@
 
 #include "dash_shaders.h"
 #include "font.h"
+static float font_os_x = 1.0f, font_os_y = 1.0f;
 #include "icons_data.h"
 #include "stb_truetype.h"
 #include "xsdk/gpu.h"
@@ -595,7 +596,7 @@ void font_flush(void)
 	xsdk_gpu_set_shaders(&vertex_shader, &pixel_shader);
 	xsdk_built_shader_set_literals(&font_vert);
 	xsdk_built_shader_set_literals(&font_frag);
-	const float screen[4] = { (float)screen_w, (float)screen_h, 0, 0 };
+	const float screen[4] = { (float)screen_w, (float)screen_h, font_os_x, font_os_y };
 	xsdk_gpu_set_vertex_constants(FONT_VERT_PUSH, screen, FONT_VERT_PUSH_REGISTERS);
 	xsdk_gpu_set_texture(FONT_FRAG_SAMPLER_0_0, &atlas, &sampler);
 	xsdk_gpu_set_vertices(0, xsdk_gpu_address(buffer), MAX_GLYPHS * GLYPH_VERTEX_BYTES);
@@ -603,4 +604,13 @@ void font_flush(void)
 	xsdk_gpu_draw_indexed(XSDK_PRIMITIVE_TRIANGLE_LIST, xsdk_gpu_address(index_memory) + first * GLYPH_INDEX_BYTES,
 		count * 6, false);
 	flushed_count = queued_count;
+}
+
+void font_set_overscan(float sx, float sy)
+{
+	if (sx == font_os_x && sy == font_os_y)
+		return;
+	font_flush();
+	font_os_x = sx;
+	font_os_y = sy;
 }
