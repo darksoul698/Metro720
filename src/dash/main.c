@@ -2312,21 +2312,12 @@ static XsdkTexture big_texture;
 static float big_u, big_v;
 
 // A cover read and decoded, and not yet in textures: this much is files and the processor alone, so a thread can do it.
-#include "rxea.h"
-
-static float cover_u0[MAX_GAMES];
-static float cover_v0[MAX_GAMES];
-static RxeaImage bg_rxea;
-static bool bg_has_rxea;
-
 typedef struct {
 	// TEX_W by TEX_H texels of the cover and, if one was made, BIGTEX_W by BIGTEX_H of the featured tile's; NULL for none.
 	uint32_t *texels, *big;
 	// The size of the art in the cover's texels, and the part of the featured tile's texture that is used.
 	int w, h;
 	float big_u, big_v;
-	RxeaImage rxea;
-	bool has_rxea;
 } CoverImage;
 
 // rgba is the decoded w by h art; the rows from COVER_CROP down are scaled to twice their size, into image->big.
@@ -2467,16 +2458,15 @@ static void build_big_custom(const unsigned char *rgba, int w, int h, CoverImage
 // The featured tile's texels into the big texture.
 static void upload_big(const CoverImage *image)
 {
-	if (big_made)
-		xsdk_texture_free(&big_texture);
-	big_made = false;
 	big_ready = false;
-	const NTSTATUS status = xsdk_texture_create(&big_texture, XSDK_FORMAT_A8R8G8B8, BIGTEX_W, BIGTEX_H, 1, true);
-	if (!NT_SUCCESS(status)) {
-		xsdk_log_write("covers: the big cover's texture failed: 0x%08X", (unsigned)status);
-		return;
+	if (!big_made) {
+		const NTSTATUS status = xsdk_texture_create(&big_texture, XSDK_FORMAT_A8R8G8B8, BIGTEX_W, BIGTEX_H, 1, true);
+		if (!NT_SUCCESS(status)) {
+			xsdk_log_write("covers: the big cover's texture failed: 0x%08X", (unsigned)status);
+			return;
+		}
+		big_made = true;
 	}
-	big_made = true;
 	xsdk_texture_upload(&big_texture, 0, image->big, BIGTEX_W * sizeof(uint32_t));
 	xsdk_gpu_invalidate(big_texture.address, big_texture.size_bytes);
 	big_u = image->big_u;
@@ -2539,21 +2529,14 @@ static bool unity_read(const char *path, bool featured, CoverImage *image)
 
 // Reads and decodes game i's cover (cover_source says which), and with featured the big tile's too; false if there's no
 // usable picture. Nothing of the dashboard's is changed, and the graphics processor isn't touched.
+static bool aur_cover_read(uint32_t title_id, bool featured, CoverImage *image);
 static bool cover_decode(uint32_t i, bool featured, CoverImage *image)
 {
 	memset(image, 0, sizeof *image);
 	char path[64];
 	int source = cover_source(games[i].title_id, path, sizeof path);
-	if (source != 2) {
-		char asset_path[384];
-		if (rxea_find_asset(games[i].title_id, "GC", asset_path, sizeof asset_path) &&
-		        rxea_read_file(asset_path, &image->rxea)) {
-			image->has_rxea = true;
-			image->w = (int)image->rxea.width;
-			image->h = (int)image->rxea.height;
-			return true;
-		}
-	}
+	if (source != 0 && aur_cover_read(games[i].title_id, featured, image))
+		return true;
 	if (source == 1) {
 		char full_jpg[64];
 		cover_path(games[i].title_id, "jpg", full_jpg, sizeof full_jpg);
@@ -2627,7 +2610,8 @@ static void cover_upload(uint32_t i, CoverImage *image)
 	cover_state[i] = 2;
 	if (image->big)
 		upload_big(image);
-	const NTSTATUS status = xsdk_texture_create(&cover_texture[i], XSDK_FORMAT_A8R8G8B8, TEX_W, TEX_H, 1, true);
+	const NTSTATUS status = cover_texture[i].texels ? STATUS_SUCCESS :
+		xsdk_texture_create(&cover_texture[i], XSDK_FORMAT_A8R8G8B8, TEX_W, TEX_H, 1, true);
 	if (NT_SUCCESS(status)) {
 		xsdk_texture_upload(&cover_texture[i], 0, image->texels, TEX_W * sizeof(uint32_t));
 		xsdk_gpu_invalidate(cover_texture[i].address, cover_texture[i].size_bytes);
@@ -2791,182 +2775,192 @@ static void art_log(const char *format, ...)
 	close(fd);
 }
 
+#include "aurora_import.h"
+
 static void series_find_aurora_bg(uint32_t title_id, char *out, size_t out_sz);
-static void *bg_thread(void *argument)
+
+static pthread_mutex_t bg_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t bg_wake = PTHREAD_COND_INITIALIZER;
+static bool bg_worker_started;
+static bool bg_has_req;
+static uint32_t bg_req_tid;
+static uint32_t bg_ready_tid;
+static uint32_t bg_shown_tid;
+
+static uint32_t *bg_decode_jpeg_scaled(const char *path)
 {
-	(void)argument;
-	// The launch waits for this picture, so it is decoded on a core of its own.
-	(void)xsdk_thread_move(PLACE_PICTURES);
-	char path[384];
-	series_find_aurora_bg(bg_title, path, sizeof path);
-	int state = BG_NONE;
-	if (rxea_ends_with_asset(path)) {
-		if (rxea_read_file(path, &bg_rxea)) {
-			bg_has_rxea = true;
-			state = BG_READY;
-			art_log("launch art: %s RXEA (%ux%u)", path, (unsigned)bg_rxea.width, (unsigned)bg_rxea.height);
-		}
-		__atomic_store_n(&bg_state, state, __ATOMIC_RELEASE);
-		return NULL;
-	}
-	bg_has_rxea = false;
 	const int fd = open(path, O_RDONLY);
-	if (fd < 0) {
-		art_log("launch art: can't open %s, errno %d", path, errno);
-	} else {
-		struct stat info;
-		uint8_t *jpeg = NULL;
-		if (fstat(fd, &info) == 0 && info.st_size > 100 && info.st_size != 0x80ae && info.st_size <= BG_MAX_FILE)
-			jpeg = malloc((size_t)info.st_size);
-		if (!jpeg) {
-			art_log("launch art: %s is the wrong size or there's no memory for it", path);
-		} else if (read(fd, jpeg, (size_t)info.st_size) != info.st_size) {
-			art_log("launch art: can't read %s", path);
-		} else {
-			int w = 0, h = 0, channels = 0;
-			unsigned char *const rgba = stbi_load_from_memory(jpeg, (int)info.st_size, &w, &h, &channels, 4);
-			if (!rgba) {
-				art_log("launch art: can't decode %s: %s", path, stbi_failure_reason());
-			} else {
-				uint32_t *out;
-				if (w == BG_W && h == BG_H) {
-					// In place: each pixel's four bytes become one word, read before it is written over.
-					out = (uint32_t *)rgba;
-					for (size_t i = 0; i < (size_t)BG_W * BG_H; i++) {
-						const uint32_t r = rgba[i * 4], g = rgba[i * 4 + 1], b = rgba[i * 4 + 2];
-						out[i] = 0xFF000000u | r << 16 | g << 8 | b;
-					}
-				} else {
-					// Escala bicubica (Catmull-Rom) para preencher 1920x1080 sem blocos serrilhados.
-				out = malloc((size_t)BG_W * BG_H * sizeof(uint32_t));
-				if (out) {
-					const float scale = (float)BG_W / (float)w > (float)BG_H / (float)h ? (float)BG_W / (float)w :
-						(float)BG_H / (float)h;
-					const float off_x = ((float)w - (float)BG_W / scale) * 0.5f;
-					const float off_y = ((float)h - (float)BG_H / scale) * 0.5f;
-					for (int y = 0; y < BG_H; y++) {
-						const float syf = off_y + ((float)y + 0.5f) / scale - 0.5f;
-						const int y1 = (int)floorf(syf);
-						const float ty = syf - (float)y1;
-						float wy[4];
-						{
-							const float t2 = ty * ty, t3 = t2 * ty, omt = 1.0f - ty;
-							wy[0] = (omt * omt * omt) / 6.0f;
-							wy[1] = (3.0f * t3 - 6.0f * t2 + 4.0f) / 6.0f;
-							wy[2] = (-3.0f * t3 + 3.0f * t2 + 3.0f * ty + 1.0f) / 6.0f;
-							wy[3] = t3 / 6.0f;
-						}
-						for (int x = 0; x < BG_W; x++) {
-							const float sxf = off_x + ((float)x + 0.5f) / scale - 0.5f;
-							const int x1 = (int)floorf(sxf);
-							const float tx = sxf - (float)x1;
-							float wx[4];
-							{
-								const float t2 = tx * tx, t3 = t2 * tx, omt = 1.0f - tx;
-								wx[0] = (omt * omt * omt) / 6.0f;
-								wx[1] = (3.0f * t3 - 6.0f * t2 + 4.0f) / 6.0f;
-								wx[2] = (-3.0f * t3 + 3.0f * t2 + 3.0f * tx + 1.0f) / 6.0f;
-								wx[3] = t3 / 6.0f;
-							}
-							float acc[3] = { 0.0f, 0.0f, 0.0f };
-							for (int j = -1; j <= 2; j++) {
-								int sy = y1 + j;
-								sy = sy < 0 ? 0 : sy >= h ? h - 1 : sy;
-								const float py_w = wy[j + 1];
-								for (int i = -1; i <= 2; i++) {
-									int sx = x1 + i;
-									sx = sx < 0 ? 0 : sx >= w ? w - 1 : sx;
-									const unsigned char *const p = rgba + ((size_t)sy * (size_t)w + (size_t)sx) * 4;
-									const float wt = py_w * wx[i + 1];
-									acc[0] += (float)p[0] * wt;
-									acc[1] += (float)p[1] * wt;
-									acc[2] += (float)p[2] * wt;
-								}
-							}
-							const int r = acc[0] < 0.0f ? 0 : acc[0] > 255.0f ? 255 : (int)(acc[0] + 0.5f);
-							const int g = acc[1] < 0.0f ? 0 : acc[1] > 255.0f ? 255 : (int)(acc[1] + 0.5f);
-							const int b = acc[2] < 0.0f ? 0 : acc[2] > 255.0f ? 255 : (int)(acc[2] + 0.5f);
-							out[(size_t)y * BG_W + (size_t)x] = 0xFF000000u | (uint32_t)r << 16 | (uint32_t)g << 8 | (uint32_t)b;
-						}
-					}
-				}
-				stbi_image_free(rgba);
-				}
-				if (out) {
-					bg_pixels = out;
-					state = BG_READY;
-					art_log("launch art: %s decoded (%dx%d)", path, w, h);
-				}
-			}
-		}
+	if (fd < 0)
+		return NULL;
+	struct stat info;
+	uint8_t *jpeg = NULL;
+	if (fstat(fd, &info) == 0 && info.st_size > 100 && info.st_size != 0x80ae && info.st_size <= BG_MAX_FILE)
+		jpeg = malloc((size_t)info.st_size);
+	if (!jpeg || read(fd, jpeg, (size_t)info.st_size) != info.st_size) {
 		free(jpeg);
 		close(fd);
+		return NULL;
 	}
-	// The pixels are seen by the frame loop's core before the state that says they're there.
-	__atomic_store_n(&bg_state, state, __ATOMIC_RELEASE);
+	close(fd);
+	int w = 0, h = 0, channels = 0;
+	unsigned char *const rgba = stbi_load_from_memory(jpeg, (int)info.st_size, &w, &h, &channels, 4);
+	free(jpeg);
+	if (!rgba || w < 16 || h < 16) {
+		if (rgba)
+			stbi_image_free(rgba);
+		return NULL;
+	}
+	uint32_t *out = malloc((size_t)BG_W * (size_t)BG_H * sizeof(uint32_t));
+	if (out) {
+		if (w == BG_W && h == BG_H) {
+			for (size_t p = 0; p < (size_t)BG_W * (size_t)BG_H; p++)
+				out[p] = 0xFF000000u | ((uint32_t)rgba[p * 4u] << 16) | ((uint32_t)rgba[p * 4u + 1u] << 8) | rgba[p * 4u + 2u];
+		} else {
+			uint8_t *rgb = malloc((size_t)BG_W * (size_t)BG_H * 3u);
+			if (rgb) {
+				aur_resample_rgb(rgba, (uint32_t)w, 0, 0, (uint32_t)w, (uint32_t)h, BG_W, BG_H, rgb);
+				for (size_t p = 0; p < (size_t)BG_W * (size_t)BG_H; p++)
+					out[p] = 0xFF000000u | ((uint32_t)rgb[p * 3u] << 16) | ((uint32_t)rgb[p * 3u + 1u] << 8) | rgb[p * 3u + 2u];
+				free(rgb);
+			} else {
+				free(out);
+				out = NULL;
+			}
+		}
+	}
+	stbi_image_free(rgba);
+	return out;
+}
+
+static void *bg_worker_main(void *argument)
+{
+	(void)argument;
+	(void)xsdk_thread_move(PLACE_PICTURES);
+	for (;;) {
+		(void)pthread_mutex_lock(&bg_lock);
+		while (!bg_has_req)
+			(void)pthread_cond_wait(&bg_wake, &bg_lock);
+		const uint32_t tid = bg_req_tid;
+		bg_has_req = false;
+		(void)pthread_mutex_unlock(&bg_lock);
+
+		uint32_t *out = aur_bga_load(tid);
+		if (!out) {
+			char path[256];
+			series_find_aurora_bg(tid, path, sizeof path);
+			if (path[0])
+				out = bg_decode_jpeg_scaled(path);
+		}
+
+		(void)pthread_mutex_lock(&bg_lock);
+		if (bg_has_req) {
+			free(out);
+		} else {
+			free(bg_pixels);
+			bg_pixels = out;
+			bg_ready_tid = tid;
+			__atomic_store_n(&bg_state, out ? BG_READY : BG_NONE, __ATOMIC_RELEASE);
+		}
+		(void)pthread_mutex_unlock(&bg_lock);
+	}
 	return NULL;
 }
-// Starts decoding a game's background art, as its launch begins.
+
 static void bg_begin(uint32_t game)
 {
-	bg_title = games[game].title_id;
-	bg_state = BG_LOADING;
-	pthread_t thread;
-	if (pthread_create(&thread, NULL, bg_thread, NULL) == 0) {
-		(void)pthread_detach(thread);
-	} else {
-		art_log("launch art: the thread didn't start, errno %d", errno);
-		bg_state = BG_NONE;
+	if (game >= game_count) {
+		__atomic_store_n(&bg_state, BG_NONE, __ATOMIC_RELEASE);
+		return;
+	}
+	if (!bg_worker_started) {
+		pthread_t th;
+		if (pthread_create(&th, NULL, bg_worker_main, NULL) == 0) {
+			(void)pthread_detach(th);
+			bg_worker_started = true;
+		} else {
+			__atomic_store_n(&bg_state, BG_NONE, __ATOMIC_RELEASE);
+			return;
+		}
+	}
+	const uint32_t tid = games[game].title_id;
+	(void)pthread_mutex_lock(&bg_lock);
+	bg_title = tid;
+	if (bg_texture_made && bg_shown_tid == tid && !bg_has_req && !bg_pixels) {
+		__atomic_store_n(&bg_state, BG_SHOWN, __ATOMIC_RELEASE);
+		(void)pthread_mutex_unlock(&bg_lock);
+		return;
+	}
+	free(bg_pixels);
+	bg_pixels = NULL;
+	bg_req_tid = tid;
+	bg_has_req = true;
+	__atomic_store_n(&bg_state, BG_LOADING, __ATOMIC_RELEASE);
+	(void)pthread_cond_signal(&bg_wake);
+	(void)pthread_mutex_unlock(&bg_lock);
+}
+
+static void aur_poll_main_thread(void)
+{
+	static uint32_t boot_ticks;
+	if (boot_ticks < 60u) {
+		boot_ticks++;
+		if (boot_ticks == 45u)
+			aur_import_start_async(false);
+	}
+	if (!__atomic_load_n(&aur_import_busy, __ATOMIC_ACQUIRE)) {
+		int mf = __atomic_load_n(&aur_msg_frames, __ATOMIC_ACQUIRE);
+		if (mf > 0) {
+			mf--;
+			__atomic_store_n(&aur_msg_frames, mf, __ATOMIC_RELEASE);
+			if (mf == 0)
+				aur_status_msg[0] = '\0';
+		}
+	}
+	for (uint32_t i = 0; i < game_count; i++) {
+		if (__atomic_load_n(&aur_cov_dirty[i], __ATOMIC_ACQUIRE)) {
+			__atomic_store_n(&aur_cov_dirty[i], 0, __ATOMIC_RELEASE);
+			(void)pthread_mutex_lock(&cover_job_lock);
+			if (cover_job != COVER_JOB_IDLE && cover_job_game == i)
+				cover_job_stale = true;
+			(void)pthread_mutex_unlock(&cover_job_lock);
+			if ((int)i == big_game)
+				big_ready = false;
+			cover_ready[i] = 1;
+			cover_state[i] = 0;
+		}
 	}
 }
 
-// Once the thread has the pixels, puts them in the texture.
 static void bg_poll(void)
 {
+	aur_poll_main_thread();
 	if (__atomic_load_n(&bg_state, __ATOMIC_ACQUIRE) != BG_READY)
 		return;
-	if (bg_has_rxea) {
-		if (bg_texture_made) {
-			rxea_retire_texture(&bg_texture);
-			memset(&bg_texture, 0, sizeof bg_texture);
-			bg_texture_made = false;
-		}
-		if (rxea_upload_texture(&bg_rxea, &bg_texture)) {
-			bg_texture_made = true;
-			bg_state = BG_SHOWN;
-			art_log("launch art: RXEA in texture");
-		} else {
-			bg_state = BG_NONE;
-		}
-		free(bg_rxea.raw);
-		memset(&bg_rxea, 0, sizeof bg_rxea);
-		bg_has_rxea = false;
+	(void)pthread_mutex_lock(&bg_lock);
+	uint32_t *px = bg_pixels;
+	const uint32_t tid = bg_ready_tid;
+	bg_pixels = NULL;
+	(void)pthread_mutex_unlock(&bg_lock);
+	if (!px)
 		return;
-	}
-	if (!bg_pixels)
-		return;
-	if (bg_texture_made && (bg_texture.format != XSDK_FORMAT_A8R8G8B8 || bg_texture.width != BG_W || bg_texture.height != BG_H)) {
-		rxea_retire_texture(&bg_texture);
-		memset(&bg_texture, 0, sizeof bg_texture);
-		bg_texture_made = false;
-	}
 	if (!bg_texture_made) {
 		const NTSTATUS status = xsdk_texture_create(&bg_texture, XSDK_FORMAT_A8R8G8B8, BG_W, BG_H, 1, true);
 		if (!NT_SUCCESS(status)) {
 			art_log("launch art: the texture failed: 0x%08X", (unsigned)status);
-			stbi_image_free(bg_pixels);
-			bg_pixels = NULL;
-			bg_state = BG_NONE;
+			free(px);
+			__atomic_store_n(&bg_state, BG_NONE, __ATOMIC_RELEASE);
 			return;
 		}
 		bg_texture_made = true;
 	}
-	xsdk_texture_upload(&bg_texture, 0, bg_pixels, BG_W * sizeof(uint32_t));
+	xsdk_texture_upload(&bg_texture, 0, px, BG_W * sizeof(uint32_t));
 	xsdk_gpu_invalidate(bg_texture.address, bg_texture.size_bytes);
-	stbi_image_free(bg_pixels);
-	bg_pixels = NULL;
-	bg_state = BG_SHOWN;
-	art_log("launch art: in the texture");
+	free(px);
+	(void)pthread_mutex_lock(&bg_lock);
+	bg_shown_tid = tid;
+	if (!bg_has_req)
+		__atomic_store_n(&bg_state, BG_SHOWN, __ATOMIC_RELEASE);
+	(void)pthread_mutex_unlock(&bg_lock);
 }
 
 // ---- drawing
@@ -3256,7 +3250,7 @@ static void draw_quad(const XsdkTexture *texture, int32_t x, int32_t y, int32_t 
 // A cover: the art below the Xbox 360 banner, from just under COVER_CROP rows to the picture's last row.
 static void draw_cover(uint32_t i, int32_t x, int32_t y, int32_t w, int32_t h, float alpha)
 {
-	draw_quad(&cover_texture[i], x, y, w, h, cover_u0[i], cover_v0[i], cover_u[i], cover_v[i], alpha);
+	draw_quad(&cover_texture[i], x, y, w, h, 0.0f, ((float)COVER_CROP + 0.5f) / TEX_H, cover_u[i], cover_v[i], alpha);
 }
 
 // The featured game's cover, the sharpened double-size copy.
@@ -4708,7 +4702,6 @@ static uint32_t series_shelf_focused_game(void);
 
 static void draw_background(void)
 {
-	rxea_tick_frame();
 	// The stock dashboard preset has a gradient of its own, still, and no drifting colour.
 	if (theme.grad_top) {
 		enum { BANDS = 48 };
@@ -9803,11 +9796,12 @@ settings_sub_step();
 				case 1: tab = TAB_GAMES; library = true; lib_sel = 0; lib_scroll = 0; break;
 				case 2: press_tile = FILES_TILE; press_frame = 0; press_wait = 1; break;
 				case 3: library = false; tab = TAB_SETTINGS; break;
-				case 4: series_drawer_open = true; ota_start_async(); ota_msg_frames = 600; break;
-				case 5: series_show_signin(); break;
-				case 6: series_eject_tray(); break;
-				case 7: shutdown_begin(1); break;
-				case 8: shutdown_begin(2); break;
+				case 4: series_drawer_open = true; aur_import_start_async(true); break;
+				case 5: series_drawer_open = true; ota_start_async(); ota_msg_frames = 600; break;
+				case 6: series_show_signin(); break;
+				case 7: series_eject_tray(); break;
+				case 8: shutdown_begin(1); break;
+				case 9: shutdown_begin(2); break;
 				default: break;
 				}
 			}
@@ -11472,7 +11466,7 @@ int main(void)
 	(void)xsdk_gpu_wait(xsdk_gpu_fence(), 1000);
 	for (uint32_t i = 0; i < game_count; i++)
 		if (cover_state[i] == 1)
-			rxea_retire_texture(&cover_texture[i]);
+			xsdk_texture_free(&cover_texture[i]);
 	font_close();
 	xsdk_text_close();
 	xsdk_present_close();

@@ -32,50 +32,20 @@ static void series_find_aurora_bg(uint32_t title_id, char *out, size_t out_sz)
 {
         if (out_sz == 0)
                 return;
-        out[0] = '\0';
-        if (rxea_find_asset(title_id, "BK", out, out_sz))
-                return;
+        out[0] = 0;
         char local_bg[64];
         cover_path(title_id, "bg", local_bg, sizeof local_bg);
-        if (series_copy_if_exists(local_bg, out, out_sz))
-                return;
-        static const char *const roots[] = {
-                "Hdd1:/Aurora/Data/GameData",
-                "Usb0:/Aurora/Data/GameData",
-                "Hdd1:/Applications/Aurora/Data/GameData",
-                "Hdd1:/Apps/Aurora/Data/GameData"
-        };
-        char prefix[16];
-        snprintf(prefix, sizeof prefix, "%08X", (unsigned)title_id);
-        for (size_t r = 0; r < sizeof roots / sizeof roots[0]; r++) {
-                char direct[512];
-                snprintf(direct, sizeof direct, "%s/%s/background.jpg", roots[r], prefix);
-                if (series_copy_if_exists(direct, out, out_sz))
-                        return;
-                DIR *d = opendir(roots[r]);
-                if (!d)
-                        continue;
-                struct dirent *ent;
-                while ((ent = readdir(d)) != NULL) {
-                        if (strncasecmp(ent->d_name, prefix, 8) != 0)
-                                continue;
-                        snprintf(direct, sizeof direct, "%s/%s/background.jpg", roots[r], ent->d_name);
-                        if (series_copy_if_exists(direct, out, out_sz)) {
-                                closedir(d);
-                                return;
-                        }
-                        snprintf(direct, sizeof direct, "%s/%s/bg.jpg", roots[r], ent->d_name);
-                        if (series_copy_if_exists(direct, out, out_sz)) {
-                                closedir(d);
-                                return;
-                        }
-                }
-                closedir(d);
-        }
+        (void)series_copy_if_exists(local_bg, out, out_sz);
 }
 
 static void series_tick_hero(uint32_t focused_game, bool is_special)
 {
+        static uint32_t seen_bg_gen;
+        const uint32_t cur_gen = __atomic_load_n(&aur_bg_gen, __ATOMIC_ACQUIRE);
+        if (cur_gen != seen_bg_gen) {
+                seen_bg_gen = cur_gen;
+                series_hero_tid = 0;
+        }
         if (is_special || focused_game >= game_count) {
                 if (series_hero_alpha > 0.0f) {
                         series_hero_alpha -= 0.08f;
@@ -91,8 +61,7 @@ static void series_tick_hero(uint32_t focused_game, bool is_special)
         }
         if (series_debounce > 0) {
                 series_debounce--;
-                if (series_debounce == 0 && series_pending_game != UINT32_MAX &&
-                    __atomic_load_n(&bg_state, __ATOMIC_ACQUIRE) != BG_LOADING) {
+                if (series_debounce == 0 && series_pending_game != UINT32_MAX) {
                         series_hero_tid = games[series_pending_game].title_id;
                         series_hero_alpha = 0.0f;
                         bg_begin(series_pending_game);
@@ -195,11 +164,12 @@ static void series_draw_top_bar(uint32_t active_tab, bool lib_open)
         txt((int32_t)screen_w - MARGIN_X - text_width(FONT_SMALL, hw_line), 76, 1, COLOR_MUTED, hw_line);
 
         /* Toast de status OTA no topo se disparado com o menu lateral fechado */
-        if (!series_drawer_open && ota_status_msg[0]) {
-                const int32_t tw = text_width(FONT_SMALL, ota_status_msg) + 36;
+        const char *top_toast = ota_status_msg[0] ? ota_status_msg : aur_status_msg;
+        if (!series_drawer_open && top_toast[0]) {
+                const int32_t tw = text_width(FONT_SMALL, top_toast) + 36;
                 const int32_t tx = (int32_t)screen_w / 2 - tw / 2;
                 ct_rrect(tx, 84, tw, 32, 8, 0xEE182232u);
-                txt(tx + 18, 91, 1, 0xFFFFFFFFu, ota_status_msg);
+                txt(tx + 18, 91, 1, 0xFFFFFFFFu, top_toast);
         }
 }
 
@@ -259,74 +229,77 @@ static void series_show_signin(void)
         }
 }
 
-enum { DRAWER_ITEMS = 9 };
+enum { DRAWER_ITEMS = 10 };
 
 static void series_draw_drawer(void)
 {
-	series_drawer_e += ((series_drawer_open ? 1.0f : 0.0f) - series_drawer_e) * 0.28f;
-	if (series_drawer_e < 0.01f) {
-		series_drawer_e = 0.0f;
-		return;
-	}
-	const uint32_t dim_a = (uint32_t)(series_drawer_e * 165.0f);
-	rect(0, 0, (int32_t)screen_w, (int32_t)screen_h, dim_a << 24);
+        series_drawer_e += ((series_drawer_open ? 1.0f : 0.0f) - series_drawer_e) * 0.28f;
+        if (series_drawer_e < 0.01f) {
+                series_drawer_e = 0.0f;
+                return;
+        }
+        const uint32_t dim_a = (uint32_t)(series_drawer_e * 165.0f);
+        rect(0, 0, (int32_t)screen_w, (int32_t)screen_h, dim_a << 24);
 
-	const int32_t w = 380, h = (int32_t)screen_h - 32;
-	const int32_t x = 16 - (int32_t)((1.0f - series_drawer_e) * 410.0f);
-	const int32_t y = 16;
+        const int32_t w = 386, h = (int32_t)screen_h - 32;
+        const int32_t x = 16 - (int32_t)((1.0f - series_drawer_e) * 416.0f);
+        const int32_t y = 16;
 
-	ct_rrect(x - 2, y - 2, w + 4, h + 4, 16, mix_color(accent_color, 0x33FFFFFFu, 0.25f));
-	ct_rrect(x, y, w, h, 14, 0xF5131924u);
+        ct_rrect(x - 2, y - 2, w + 4, h + 4, 16, mix_color(accent_color, 0x33FFFFFFu, 0.25f));
+        ct_rrect(x, y, w, h, 14, 0xF5131924u);
 
-	char gamer[32] = "Jogador";
-	if (XamUserGetSigninState(0) != 0)
-		(void)XamUserGetName(0, gamer, sizeof gamer);
-	ct_circle(x + 44, y + 42, 20, mix_color(accent_color, 0xFF202A3Au, 0.35f));
-	font_icon(ICON_CONTROLLER, x + 30, y + 28, 28, 28, 0xFFFFFFFFu);
-	txt(x + 76, y + 24, 2, 0xFFFFFFFFu, gamer);
-	char dr_sub[64];
-	snprintf(dr_sub, sizeof dr_sub, "Metro 720 %s · %s", METRO720_VERSION, (fb_w == 1920) ? "1080p" : "720p");
-	txt(x + 76, y + 50, 1, accent_color, dr_sub);
+        char gamer[32] = "Jogador";
+        if (XamUserGetSigninState(0) != 0)
+                (void)XamUserGetName(0, gamer, sizeof gamer);
+        ct_circle(x + 44, y + 40, 20, mix_color(accent_color, 0xFF202A3Au, 0.35f));
+        font_icon(ICON_CONTROLLER, x + 30, y + 26, 28, 28, 0xFFFFFFFFu);
+        txt(x + 76, y + 22, 2, 0xFFFFFFFFu, gamer);
+        char dr_sub[64];
+        snprintf(dr_sub, sizeof dr_sub, "Metro 720 %s · %s", METRO720_VERSION, (fb_w == 1920) ? "1080p" : "720p");
+        txt(x + 76, y + 48, 1, accent_color, dr_sub);
 
-	static const char *const labels[DRAWER_ITEMS] = {
-		"Inicio",
-		"Biblioteca",
-		"Arquivos",
-		"Configuracoes",
-		"Atualizar Metro 720 (OTA)",
-		"Trocar de perfil",
-		"Abrir a bandeja",
-		"Reiniciar",
-		"Desligar"
-	};
-	static const int dicons[DRAWER_ITEMS] = {
-		ICON_HOME,
-		ICON_ALBUMS,
-		ICON_FOLDER,
-		ICON_PALETTE,
-		ICON_INSTALL,
-		ICON_CONTROLLER,
-		ICON_DISC,
-		ICON_PLAY,
-		ICON_POWER
-	};
+        static const char *const labels[DRAWER_ITEMS] = {
+                "Inicio",
+                "Biblioteca",
+                "Arquivos",
+                "Configuracoes",
+                "Importar artes do Aurora",
+                "Atualizar Metro 720 (OTA)",
+                "Trocar de perfil",
+                "Abrir a bandeja",
+                "Reiniciar",
+                "Desligar"
+        };
+        static const int dicons[DRAWER_ITEMS] = {
+                ICON_HOME,
+                ICON_ALBUMS,
+                ICON_FOLDER,
+                ICON_PALETTE,
+                ICON_ALBUMS,
+                ICON_INSTALL,
+                ICON_CONTROLLER,
+                ICON_DISC,
+                ICON_PLAY,
+                ICON_POWER
+        };
 
-	for (int i = 0; i < DRAWER_ITEMS; i++) {
-		const int32_t iy = y + 86 + i * 54 + (i >= 5 ? 14 : 0);
-		if (i == 5)
-			rect(x + 22, iy - 8, w - 44, 1, 0x28FFFFFFu);
-		const bool sel = (i == series_drawer_sel);
-		if (sel) {
-			ct_rrect(x + 14, iy, w - 28, 44, 9, accent_color);
-			ct_rrect(x + 17, iy + 3, w - 34, 38, 7, 0xEC1A2434u);
-		}
-		font_icon(dicons[i], x + 28, iy + 9, 25, 25, sel ? accent_color : 0xDDF0F4FAu);
-		txt(x + 64, iy + 12, 1, 0xFFFFFFFFu, labels[i]);
-	}
+        for (int i = 0; i < DRAWER_ITEMS; i++) {
+                const int32_t iy = y + 82 + i * 48 + (i >= 6 ? 12 : 0);
+                if (i == 6)
+                        rect(x + 22, iy - 7, w - 44, 1, 0x28FFFFFFu);
+                const bool sel = (i == series_drawer_sel);
+                if (sel) {
+                        ct_rrect(x + 14, iy, w - 28, 42, 9, accent_color);
+                        ct_rrect(x + 17, iy + 3, w - 34, 36, 7, 0xE81C2636u);
+                }
+                font_icon(dicons[i], x + 28, iy + 9, 24, 24, sel ? accent_color : 0xDDF0F4FAu);
+                txt(x + 64, iy + 11, 1, COLOR_TEXT, labels[i]);
+        }
 
-	if (ota_status_msg[0])
-		txt(x + 22, y + h - 54, 1, accent_color, ota_status_msg);
-	txt(x + 22, y + h - 28, 1, COLOR_MUTED, "A Selecionar    Back / B Fechar");
+        const char *dr_msg = ota_status_msg[0] ? ota_status_msg : aur_status_msg;
+        if (dr_msg[0])
+                txt(x + 22, y + h - 54, 1, accent_color, dr_msg);
+        txt(x + 22, y + h - 30, 1, COLOR_MUTED, "A Selecionar    Back / B Fechar");
 }
 
 
