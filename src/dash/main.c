@@ -2927,7 +2927,7 @@ static void bg_poll(void)
 		return;
 	if (bg_has_rxea) {
 		if (bg_texture_made) {
-			xsdk_texture_free(&bg_texture);
+			rxea_retire_texture(&bg_texture);
 			memset(&bg_texture, 0, sizeof bg_texture);
 			bg_texture_made = false;
 		}
@@ -2946,7 +2946,7 @@ static void bg_poll(void)
 	if (!bg_pixels)
 		return;
 	if (bg_texture_made && (bg_texture.format != XSDK_FORMAT_A8R8G8B8 || bg_texture.width != BG_W || bg_texture.height != BG_H)) {
-		xsdk_texture_free(&bg_texture);
+		rxea_retire_texture(&bg_texture);
 		memset(&bg_texture, 0, sizeof bg_texture);
 		bg_texture_made = false;
 	}
@@ -4708,6 +4708,7 @@ static uint32_t series_shelf_focused_game(void);
 
 static void draw_background(void)
 {
+	rxea_tick_frame();
 	// The stock dashboard preset has a gradient of its own, still, and no drifting colour.
 	if (theme.grad_top) {
 		enum { BANDS = 48 };
@@ -11471,7 +11472,7 @@ int main(void)
 	(void)xsdk_gpu_wait(xsdk_gpu_fence(), 1000);
 	for (uint32_t i = 0; i < game_count; i++)
 		if (cover_state[i] == 1)
-			xsdk_texture_free(&cover_texture[i]);
+			rxea_retire_texture(&cover_texture[i]);
 	font_close();
 	xsdk_text_close();
 	xsdk_present_close();
