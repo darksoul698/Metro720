@@ -33,6 +33,8 @@ static void series_find_aurora_bg(uint32_t title_id, char *out, size_t out_sz)
         if (out_sz == 0)
                 return;
         out[0] = '\0';
+        if (rxea_find_asset(title_id, "BK", out, out_sz))
+                return;
         char local_bg[64];
         cover_path(title_id, "bg", local_bg, sizeof local_bg);
         if (series_copy_if_exists(local_bg, out, out_sz))

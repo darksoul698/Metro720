@@ -2312,12 +2312,21 @@ static XsdkTexture big_texture;
 static float big_u, big_v;
 
 // A cover read and decoded, and not yet in textures: this much is files and the processor alone, so a thread can do it.
+#include "rxea.h"
+
+static float cover_u0[MAX_GAMES];
+static float cover_v0[MAX_GAMES];
+static RxeaImage bg_rxea;
+static bool bg_has_rxea;
+
 typedef struct {
 	// TEX_W by TEX_H texels of the cover and, if one was made, BIGTEX_W by BIGTEX_H of the featured tile's; NULL for none.
 	uint32_t *texels, *big;
 	// The size of the art in the cover's texels, and the part of the featured tile's texture that is used.
 	int w, h;
 	float big_u, big_v;
+	RxeaImage rxea;
+	bool has_rxea;
 } CoverImage;
 
 // rgba is the decoded w by h art; the rows from COVER_CROP down are scaled to twice their size, into image->big.
@@ -2535,6 +2544,16 @@ static bool cover_decode(uint32_t i, bool featured, CoverImage *image)
 	memset(image, 0, sizeof *image);
 	char path[64];
 	int source = cover_source(games[i].title_id, path, sizeof path);
+	if (source != 2) {
+		char asset_path[384];
+		if (rxea_find_asset(games[i].title_id, "GC", asset_path, sizeof asset_path) &&
+		        rxea_read_file(asset_path, &image->rxea)) {
+			image->has_rxea = true;
+			image->w = (int)image->rxea.width;
+			image->h = (int)image->rxea.height;
+			return true;
+		}
+	}
 	if (source == 1) {
 		char full_jpg[64];
 		cover_path(games[i].title_id, "jpg", full_jpg, sizeof full_jpg);
@@ -2778,9 +2797,19 @@ static void *bg_thread(void *argument)
 	(void)argument;
 	// The launch waits for this picture, so it is decoded on a core of its own.
 	(void)xsdk_thread_move(PLACE_PICTURES);
-	char path[192];
+	char path[384];
 	series_find_aurora_bg(bg_title, path, sizeof path);
 	int state = BG_NONE;
+	if (rxea_ends_with_asset(path)) {
+		if (rxea_read_file(path, &bg_rxea)) {
+			bg_has_rxea = true;
+			state = BG_READY;
+			art_log("launch art: %s RXEA (%ux%u)", path, (unsigned)bg_rxea.width, (unsigned)bg_rxea.height);
+		}
+		__atomic_store_n(&bg_state, state, __ATOMIC_RELEASE);
+		return NULL;
+	}
+	bg_has_rxea = false;
 	const int fd = open(path, O_RDONLY);
 	if (fd < 0) {
 		art_log("launch art: can't open %s, errno %d", path, errno);
@@ -2894,8 +2923,33 @@ static void bg_begin(uint32_t game)
 // Once the thread has the pixels, puts them in the texture.
 static void bg_poll(void)
 {
-	if (__atomic_load_n(&bg_state, __ATOMIC_ACQUIRE) != BG_READY || !bg_pixels)
+	if (__atomic_load_n(&bg_state, __ATOMIC_ACQUIRE) != BG_READY)
 		return;
+	if (bg_has_rxea) {
+		if (bg_texture_made) {
+			xsdk_texture_free(&bg_texture);
+			memset(&bg_texture, 0, sizeof bg_texture);
+			bg_texture_made = false;
+		}
+		if (rxea_upload_texture(&bg_rxea, &bg_texture)) {
+			bg_texture_made = true;
+			bg_state = BG_SHOWN;
+			art_log("launch art: RXEA in texture");
+		} else {
+			bg_state = BG_NONE;
+		}
+		free(bg_rxea.raw);
+		memset(&bg_rxea, 0, sizeof bg_rxea);
+		bg_has_rxea = false;
+		return;
+	}
+	if (!bg_pixels)
+		return;
+	if (bg_texture_made && (bg_texture.format != XSDK_FORMAT_A8R8G8B8 || bg_texture.width != BG_W || bg_texture.height != BG_H)) {
+		xsdk_texture_free(&bg_texture);
+		memset(&bg_texture, 0, sizeof bg_texture);
+		bg_texture_made = false;
+	}
 	if (!bg_texture_made) {
 		const NTSTATUS status = xsdk_texture_create(&bg_texture, XSDK_FORMAT_A8R8G8B8, BG_W, BG_H, 1, true);
 		if (!NT_SUCCESS(status)) {
@@ -3202,7 +3256,7 @@ static void draw_quad(const XsdkTexture *texture, int32_t x, int32_t y, int32_t 
 // A cover: the art below the Xbox 360 banner, from just under COVER_CROP rows to the picture's last row.
 static void draw_cover(uint32_t i, int32_t x, int32_t y, int32_t w, int32_t h, float alpha)
 {
-	draw_quad(&cover_texture[i], x, y, w, h, 0.0f, ((float)COVER_CROP + 0.5f) / TEX_H, cover_u[i], cover_v[i], alpha);
+	draw_quad(&cover_texture[i], x, y, w, h, cover_u0[i], cover_v0[i], cover_u[i], cover_v[i], alpha);
 }
 
 // The featured game's cover, the sharpened double-size copy.
